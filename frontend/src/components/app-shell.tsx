@@ -24,6 +24,7 @@ import {
   type ApplicationId,
 } from "@/components/application-identity";
 import { Button } from "@/components/ui/button";
+import { AppIcon } from "@/components/ui/app-icon";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -32,12 +33,15 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { MomentsAmount } from "@/components/ui/moments-amount";
 import { Switch } from "@/components/ui/switch";
 import {
   useAuth,
   useLogout,
   useSetDeveloperMode,
 } from "@/hooks/queries/use-auth";
+import { useMomentsBalance } from "@/hooks/queries/use-moments";
+import { MOMENTS_THEME } from "@/lib/moments-theme";
 import { ThemeProvider, useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 
@@ -76,7 +80,7 @@ const strideNavItems: NavItem[] = [
   { label: "Journeys", to: "/stride/journeys", icon: Map },
   { label: "Insights", to: "/stride/insights", icon: BarChart3 },
   { label: "Achievements", to: "/stride/achievements", icon: Trophy },
-  { label: "History", to: "/stride/history", icon: CalendarDays },
+  { label: "Activity", to: "/stride/history", icon: CalendarDays },
 ];
 
 const applicationHeaderNavItems: Record<ApplicationId, NavItem[]> = {
@@ -269,6 +273,43 @@ function ThemeToggleButton({ application }: { application: ApplicationId }) {
   );
 }
 
+function MomentsBalanceLink({ active }: { active: boolean }) {
+  const balance = useMomentsBalance();
+  const amount = balance.data?.balance;
+  const label =
+    amount !== undefined
+      ? `Moments balance: ${amount.toLocaleString()}`
+      : balance.isPending
+        ? "Moments balance loading"
+        : "Moments balance unavailable";
+
+  return (
+    <Button
+      asChild
+      variant="ghost"
+      className={cn(
+        "shrink-0 rounded-full bg-transparent px-4.5 hover:bg-transparent hover:brightness-110",
+        MOMENTS_THEME.foreground,
+      )}
+    >
+      <Link
+        to="/moments"
+        aria-label={label}
+        aria-current={active ? "page" : undefined}
+      >
+        {amount !== undefined ? (
+          <MomentsAmount amount={amount} />
+        ) : (
+          <span className="inline-flex items-center gap-1.5">
+            <AppIcon name="moments" />
+            <span aria-hidden="true">{balance.isPending ? "…" : "—"}</span>
+          </span>
+        )}
+      </Link>
+    </Button>
+  );
+}
+
 // ─── Shared application header ───────────────────────────────────────────────
 
 function ApplicationHeader({
@@ -298,18 +339,18 @@ function ApplicationHeader({
   return (
     <header
       className={cn(
-        "sticky top-0 z-30 mx-12 overflow-hidden rounded-b-4xl border-x border-b bg-card/90 shadow-md backdrop-blur-xl",
+        "sticky top-0 z-30 mx-3 overflow-hidden rounded-b-4xl border-x border-b bg-card/90 shadow-md backdrop-blur-xl sm:mx-12",
         identity.theme.border,
       )}
     >
-      <div className="relative flex min-h-14 items-center gap-4 px-2 sm:px-4">
+      <div className="grid min-h-14 grid-cols-[minmax(min(7rem,20%),1fr)_minmax(0,max-content)_minmax(max-content,1fr)] items-center gap-2 px-2 sm:gap-4 sm:px-4">
         {/* ── Left: Application identity ─────────────────────────────── */}
-        <div className="flex min-w-0 flex-1 basis-1/3 items-center gap-3">
+        <div className="@container/identity flex min-w-0 items-center gap-3">
           {/* Application icon */}
           <ApplicationIcon application={application} size="sm" />
 
           {/* Application identity */}
-          <div className="min-w-0">
+          <div className="min-w-0 overflow-hidden">
             <div className="flex items-center gap-2">
               <h1 className="truncate text-base font-bold tracking-tight sm:text-[17px]">
                 {identity.label}
@@ -317,7 +358,7 @@ function ApplicationHeader({
 
               <span
                 className={cn(
-                  "hidden rounded-full border px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-[0.12em] lg:inline-flex",
+                  "hidden rounded-full border px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-[0.12em] lg:@min-[9.5rem]/identity:inline-flex",
                   identity.theme.surface,
                   identity.theme.border,
                   identity.theme.foreground,
@@ -335,7 +376,7 @@ function ApplicationHeader({
 
         {/* ── Center: Application navigation ─────────────────────────── */}
         <nav
-          className="momentum-subapp-nav absolute left-1/2 flex -translate-x-1/2 items-center gap-1.5"
+          className="momentum-subapp-nav flex min-w-0 items-center gap-1.5 overflow-x-auto [scrollbar-width:none]"
           aria-label={`${identity.label} navigation`}
         >
           {pageNavigation ??
@@ -388,8 +429,9 @@ function ApplicationHeader({
         </nav>
 
         {/* ── Right: Application actions ─────────────────────────────── */}
-        <div className="ml-auto flex flex-1 basis-1/3 items-center justify-end gap-1.5">
+        <div className="flex items-center justify-end gap-1.5">
           {pageActions}
+          <MomentsBalanceLink active={pathname === "/moments"} />
           <ThemeToggleButton application={application} />
         </div>
       </div>

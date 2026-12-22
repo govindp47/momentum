@@ -29,6 +29,8 @@ def _create_milestone_journey() -> None:
     )
 
     assert result.exit_code == 0, result.output
+    started = runner.invoke(app, ["stride", "journey", "start", "DS"])
+    assert started.exit_code == 0, started.output
 
 
 class TestMilestoneCLI:
@@ -78,6 +80,8 @@ class TestMilestoneCLI:
         )
 
         assert result.exit_code == 0, result.output
+        started = runner.invoke(app, ["stride", "journey", "start", "DS"])
+        assert started.exit_code == 0, started.output
 
         add = runner.invoke(
             app,

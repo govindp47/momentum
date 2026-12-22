@@ -42,6 +42,7 @@ from momentum.stride.presentation.formatting import (
 # ---------------------------------------------------------------------------
 
 STATUS_STYLES = {
+    JourneyStatus.PLANNED: "dim",
     JourneyStatus.ACTIVE: "green",
     JourneyStatus.PAUSED: "yellow",
     JourneyStatus.COMPLETED: "cyan",
@@ -49,6 +50,7 @@ STATUS_STYLES = {
 }
 
 STATUS_ICONS = {
+    JourneyStatus.PLANNED: "○",
     JourneyStatus.ACTIVE: "●",
     JourneyStatus.PAUSED: "Ⅱ",
     JourneyStatus.COMPLETED: "✓",

@@ -34,6 +34,8 @@ def _create_quantity_journey() -> None:
     )
 
     assert result.exit_code == 0, result.output
+    started = runner.invoke(app, ["stride", "journey", "start", "Run"])
+    assert started.exit_code == 0, started.output
 
 
 class TestExportJSONCLI:

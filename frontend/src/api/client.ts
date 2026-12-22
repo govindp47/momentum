@@ -48,7 +48,10 @@ async function request<T>(
   method: string,
   path: string,
   body?: unknown,
-  options: { suppressTelemetry?: boolean } = {},
+  options: {
+    suppressTelemetry?: boolean;
+    headers?: Record<string, string>;
+  } = {},
 ): Promise<T> {
   const url = `${API_BASE_URL}${path}`;
 
@@ -57,7 +60,7 @@ async function request<T>(
       ? {
           method,
           credentials: "include",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...options.headers },
           body: JSON.stringify(body),
         }
       : { method, credentials: "include" };
@@ -156,8 +159,12 @@ export const apiClient = {
   get<T>(path: string, options?: { suppressTelemetry?: boolean }): Promise<T> {
     return request<T>("GET", path, undefined, options);
   },
-  post<T>(path: string, body: unknown): Promise<T> {
-    return request<T>("POST", path, body);
+  post<T>(
+    path: string,
+    body: unknown,
+    options?: { headers?: Record<string, string> },
+  ): Promise<T> {
+    return request<T>("POST", path, body, options);
   },
   patch<T>(path: string, body: unknown): Promise<T> {
     return request<T>("PATCH", path, body);

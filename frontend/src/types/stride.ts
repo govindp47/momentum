@@ -24,12 +24,32 @@
  * Matches TrackingMethod StrEnum.
  */
 export type TrackingMethod = "milestone" | "count" | "quantity" | "duration";
+export type CreateTrackingMethod = "count" | "quantity";
+
+export type JourneyCategory =
+  | "health_fitness"
+  | "mind_wellbeing"
+  | "learning_skills"
+  | "career_business"
+  | "money_finance"
+  | "relationships_family"
+  | "home_lifestyle"
+  | "creative_projects"
+  | "travel_adventure"
+  | "community_contribution";
+
+export type CountChapterMode = "individual" | "repeating";
+export type AchievementCondition =
+  "total_progress" | "streak_days" | "single_log";
+export type AchievementStone =
+  "lodestar" | "crucible" | "verdure" | "tidemark" | "emberwake" | "concord";
 
 /**
  * Lifecycle state of a journey.
  * Matches JourneyStatus StrEnum.
  */
-export type JourneyStatus = "active" | "paused" | "completed" | "archived";
+export type JourneyStatus =
+  "planned" | "active" | "paused" | "completed" | "archived";
 
 /**
  * Completion state of a milestone.
@@ -66,13 +86,18 @@ export type DateRangePreset =
 export interface JourneyResponse {
   id: number;
   name: string;
+  /** Position in the restart group, or null for a standalone journey. */
+  run_number: number | null;
   description: string;
+  category: JourneyCategory;
   tracking_method: TrackingMethod;
   target_value: number;
   unit: string | null;
   status: JourneyStatus;
   /** ISO date string "YYYY-MM-DD" */
   start_date: string;
+  /** ISO datetime string, or null until the journey is started */
+  started_at: string | null;
   /** ISO date string "YYYY-MM-DD" or null */
   target_date: string | null;
   /** ISO datetime string */
@@ -88,13 +113,70 @@ export interface JourneyResponse {
   is_quantity_based: boolean;
   is_duration_based: boolean;
   accepts_progress: boolean;
+  quick_add_values: number[];
+  chapter_mode: CountChapterMode | null;
+  chapter_blueprint: string | null;
 }
+
+type Period = "day" | "week" | "month";
+type Measure = "amount" | "percent";
+type Goal = { value: number; measure: Measure };
+
+export type AchievementCriteria =
+  | { kind: "progress"; value: number; measure: Measure | "remaining" }
+  | ({ kind: "single_log" } & Goal)
+  | {
+      kind: "activity";
+      count: number;
+      period: Period;
+      pattern: "distinct" | "consecutive";
+    }
+  | { kind: "log_count"; count: number }
+  | ({ kind: "since_start"; days: number } & Goal)
+  | ({ kind: "before_target"; daysEarly: number } & Goal)
+  | { kind: "ahead_of_schedule"; percent: number; elapsedPercent: number }
+  | { kind: "on_pace"; weeks: number }
+  | { kind: "finish_active_days"; days: number; windowDays: number }
+  | { kind: "finish_streak"; days: number }
+  | { kind: "weekly_rhythm"; activeDays: number; weeks: number }
+  | { kind: "anniversary"; years: number }
+  | { kind: "personal_best"; improvements: number }
+  | { kind: "period_total"; value: number; period: Period }
+  | { kind: "comeback"; inactiveDays: number }
+  | { kind: "comeback_streak"; inactiveDays: number; streakDays: number }
+  | {
+      kind: "comeback_activity";
+      inactiveDays: number;
+      activeDays: number;
+      windowDays: number;
+    }
+  | { kind: "chapter"; chapter: number }
+  | { kind: "chapter_sequence"; firstChapter: number; lastChapter: number };
+
+export interface CatalogAchievementCreateRequest {
+  title: string;
+  description?: string;
+  stone: AchievementStone;
+  criteria: AchievementCriteria;
+}
+
+export type AchievementCreateRequest =
+  | (Omit<CatalogAchievementCreateRequest, "criteria"> & {
+      condition: AchievementCondition;
+      threshold: number;
+      criteria?: never;
+    })
+  | (CatalogAchievementCreateRequest & {
+      condition?: never;
+      threshold?: never;
+    });
 
 /** Request body for POST /stride/journeys. */
 export interface JourneyCreateRequest {
   name: string;
   description?: string;
-  tracking_method: TrackingMethod;
+  category: JourneyCategory;
+  tracking_method: CreateTrackingMethod;
   /** Must be > 0 */
   target_value: number;
   unit?: string | null;
@@ -102,7 +184,11 @@ export interface JourneyCreateRequest {
   start_date?: string | null;
   /** ISO date string "YYYY-MM-DD" */
   target_date?: string | null;
-  milestone_names?: string[] | null;
+  quick_add_values?: number[] | null;
+  chapter_mode?: CountChapterMode | null;
+  chapter_names?: string[] | null;
+  chapter_blueprint?: string | null;
+  achievements?: AchievementCreateRequest[] | null;
 }
 
 /** Request body for PATCH /stride/journeys/{journey}. */
@@ -116,6 +202,12 @@ export interface JourneyUpdateRequest {
   /** ISO date string "YYYY-MM-DD" */
   target_date?: string | null;
   clear_target_date?: boolean;
+  category?: JourneyCategory;
+  start_date?: string;
+  quick_add_values?: number[];
+  chapter_blueprint?: string;
+  chapter_titles?: Record<number, string>;
+  confirm_history_impact?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -193,6 +285,7 @@ export interface ProgressCreateRequest {
   /** ISO datetime string; defaults to now when omitted. */
   occurred_at?: string | null;
   note?: string | null;
+  milestone_id?: number | null;
 }
 
 /** Request body for PATCH /stride/progress/{event_id}. */
@@ -206,6 +299,10 @@ export interface ProgressUpdateRequest {
   occurred_at?: string | null;
   note?: string | null;
   clear_note?: boolean;
+}
+
+export interface RewindProgressRequest {
+  event_ids: number[];
 }
 
 // ---------------------------------------------------------------------------
@@ -323,6 +420,9 @@ export interface AchievementResponse {
   /** ISO datetime string or null */
   unlocked_at: string | null;
   is_unlocked: boolean;
+  stone: AchievementStone;
+  condition: AchievementCondition | null;
+  threshold: number | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -334,4 +434,39 @@ export interface ExportJsonResponse {
   journey_count: number;
   /** JSON-encoded export content as a string. */
   content: string;
+}
+
+export interface JourneyAchievementDetailsResponse {
+  journey_id: number;
+  boost: {
+    policy_version: number;
+    boost_bps: number;
+    achievement_moments: number;
+    current_value: number;
+    target_value: number;
+  };
+  achievements: AchievementDetailResponse[];
+}
+
+export interface AchievementDetailResponse {
+  id: number;
+  key: string;
+  title: string;
+  description: string;
+  stone: AchievementStone;
+  position: number;
+  created_at: string;
+  criterion:
+    | { version: 1; kind: AchievementCondition; threshold: number }
+    | { version: 2; criteria: AchievementCriteria; chapter_ids: number[] };
+  progress: {
+    value: number;
+    target: number;
+    weekly_activity?: { week_start: string; value: number; target: number };
+  };
+  completed_at: string | null;
+  completion_event_id: number | null;
+  historical_completed_at: string | null;
+  moment_transaction_id: number | null;
+  moments_earned: number;
 }

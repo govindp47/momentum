@@ -1,16 +1,24 @@
-"""Achievement service — derives accomplishments from current activity.
-
-Achievements are intentionally not persisted in V1. They are recalculated
-from current journey/event data, so historical corrections automatically
-affect which achievements are currently unlocked.
-"""
+"""Achievement service — evaluates configured and legacy accomplishments."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
 
-from momentum.stride.domain.models import Achievement, Journey
+from momentum.moments.domain.stride_policy import StrideReward, price_stride_reward
+from momentum.moments.services.moments_service import MomentsService
+from momentum.stride.domain.achievement_evaluation import ThresholdCriterion
+from momentum.stride.domain.catalog_evaluation import catalog_target
+from momentum.stride.domain.enums import AchievementCondition, AchievementStone
+from momentum.stride.domain.models import (
+    Achievement,
+    AchievementDefinition,
+    Journey,
+    ProgressSummary,
+)
+from momentum.stride.repositories.achievement_repository import AchievementRepository
 from momentum.stride.repositories.journey_repository import JourneyRepository
 from momentum.stride.repositories.progress_repository import ProgressRepository
 from momentum.stride.services.stats_service import StatsService
@@ -209,24 +217,86 @@ JOURNEY_COUNT_ACHIEVEMENTS: tuple[tuple[int, AchievementDef], ...] = (
 )
 
 
+@dataclass(frozen=True, slots=True)
+class AchievementDetail:
+    definition: AchievementDefinition
+    required: float
+    moments_earned: int
+
+
+@dataclass(frozen=True, slots=True)
+class JourneyAchievementDetails:
+    progress: ProgressSummary
+    boost_bps: int
+    achievement_moments: int
+    achievements: list[AchievementDetail]
+
+
 class AchievementService:
-    """Derive all currently unlocked achievements."""
+    """Evaluate available achievements and their current unlock state."""
 
     def __init__(
         self,
         journey_repo: JourneyRepository,
         progress_repo: ProgressRepository,
         stats_service: StatsService,
+        achievement_repo: AchievementRepository,
+        read_transaction: Callable[[], AbstractContextManager[None]],
+        moments: MomentsService,
     ) -> None:
         self._journeys = journey_repo
         self._events = progress_repo
         self._stats = stats_service
+        self._achievement_definitions = achievement_repo
+        self._read_transaction = read_transaction
+        self._moments = moments
+
+    def details(self, journey_id: int) -> JourneyAchievementDetails:
+        """Read one consistent snapshot without replaying history or issuing per-award queries."""
+        with self._read_transaction():
+            journey = self._journeys.get_by_id(journey_id)
+            progress = self._stats.get_progress(journey)
+            definitions = self._achievement_definitions.list_for_journey(journey_id)
+            postings = self._moments.get_many(
+                [
+                    d.moment_transaction_id
+                    for d in definitions
+                    if d.moment_transaction_id is not None
+                ]
+            )
+            policy = price_stride_reward(
+                StrideReward.ACHIEVEMENT,
+                journey.boost_policy_version,
+                progress.current_value,
+                progress.target_value,
+            )
+            return JourneyAchievementDetails(
+                progress,
+                policy.boost_bps,
+                policy.amount,
+                [
+                    AchievementDetail(
+                        d,
+                        d.criterion.threshold
+                        if isinstance(d.criterion, ThresholdCriterion)
+                        else catalog_target(
+                            d.criterion, progress.target_value, journey.is_count_based
+                        ),
+                        postings[d.moment_transaction_id].amount
+                        if d.moment_transaction_id is not None
+                        else 0,
+                    )
+                    for d in definitions
+                ],
+            )
 
     def get_achievements(
         self,
         journey: Journey | None = None,
+        *,
+        include_locked: bool = False,
     ) -> list[Achievement]:
-        """Return currently unlocked achievements."""
+        """Return available custom achievements plus unlocked legacy awards."""
         journeys = [journey] if journey is not None else self._journeys.list_all()
 
         achievements: list[Achievement] = []
@@ -235,6 +305,7 @@ class AchievementService:
             achievements.extend(
                 self._get_journey_achievements(
                     current_journey,
+                    include_locked=include_locked,
                 )
             )
 
@@ -246,36 +317,81 @@ class AchievementService:
     def _get_journey_achievements(
         self,
         journey: Journey,
+        *,
+        include_locked: bool = False,
     ) -> list[Achievement]:
         """Calculate achievements belonging to one journey."""
+        custom_definitions = self._achievement_definitions.list_for_journey(journey.id)
+        if custom_definitions:
+            return [
+                self._build_custom_achievement(journey, definition)
+                for definition in custom_definitions
+            ]
+
         progress = self._stats.get_progress(journey)
         streak = self._stats.get_streak(journey)
 
         results: list[Achievement] = []
 
         for threshold, definition in PROGRESS_ACHIEVEMENTS:
-            if self._progress_threshold_reached(
-                journey,
-                progress.percentage,
-                threshold,
-            ):
+            unlocked = self._progress_threshold_reached(journey, progress.percentage, threshold)
+            if unlocked or include_locked:
                 results.append(
                     self._build_journey_achievement(
                         journey,
                         definition,
+                        unlocked=unlocked,
                     )
                 )
 
         for threshold, definition in STREAK_ACHIEVEMENTS:
-            if streak.longest_streak >= threshold:
+            unlocked = streak.longest_streak >= threshold
+            if unlocked or include_locked:
                 results.append(
                     self._build_journey_achievement(
                         journey,
                         definition,
+                        unlocked=unlocked,
                     )
                 )
 
         return results
+
+    def _build_custom_achievement(
+        self,
+        journey: Journey,
+        definition: AchievementDefinition,
+    ) -> Achievement:
+        """Render the persisted result using the existing achievement contract."""
+        description = definition.description
+        if not description and isinstance(definition.criterion, ThresholdCriterion):
+            description = self._custom_description(
+                journey, definition.criterion.kind, definition.criterion.threshold
+            )
+        return Achievement(
+            key=f"custom:{definition.id}",
+            title=definition.title,
+            description=description,
+            journey_id=journey.id,
+            journey_name=journey.name,
+            unlocked_at=definition.progress.completed_at,
+            stone=definition.stone,
+            condition=definition.condition,
+            threshold=definition.threshold,
+        )
+
+    @staticmethod
+    def _custom_description(
+        journey: Journey,
+        condition: AchievementCondition,
+        threshold: float,
+    ) -> str:
+        formatted = str(int(threshold)) if threshold.is_integer() else str(threshold)
+        if condition == AchievementCondition.STREAK_DAYS:
+            return f"Stay consistent for {formatted} consecutive days."
+        if condition == AchievementCondition.SINGLE_LOG:
+            return f"Reach {formatted} {journey.unit or 'units'} in one log."
+        return f"Reach {formatted} {journey.unit or 'units'} in total."
 
     @staticmethod
     def _progress_threshold_reached(
@@ -294,6 +410,8 @@ class AchievementService:
     def _build_journey_achievement(
         journey: Journey,
         definition: AchievementDef,
+        *,
+        unlocked: bool,
     ) -> Achievement:
         """Create a derived journey achievement."""
         return Achievement(
@@ -304,7 +422,8 @@ class AchievementService:
             journey_name=journey.name,
             # Achievements are derived, so this timestamp means when the
             # achievement was evaluated, not historical unlock time.
-            unlocked_at=datetime.now(),
+            unlocked_at=datetime.now() if unlocked else None,
+            stone=AchievementStone.LODESTAR,
         )
 
     def _get_global_achievements(self) -> list[Achievement]:
@@ -345,4 +464,5 @@ class AchievementService:
             journey_id=None,
             journey_name=None,
             unlocked_at=datetime.now(),
+            stone=AchievementStone.LODESTAR,
         )

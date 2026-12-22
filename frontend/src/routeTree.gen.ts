@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as MomentsRouteImport } from './routes/moments'
 import { Route as SetupRouteImport } from './routes/setup'
 import { Route as DeveloperEventsRouteImport } from './routes/developer/events'
 import { Route as LedgerCommitmentsRouteImport } from './routes/ledger/commitments'
@@ -18,7 +19,6 @@ import { Route as LedgerHistoryRouteImport } from './routes/ledger/history'
 import { Route as LedgerInsightsRouteImport } from './routes/ledger/insights'
 import { Route as LedgerTodayRouteImport } from './routes/ledger/today'
 import { Route as StrideAchievementsRouteImport } from './routes/stride/achievements'
-import { Route as StrideArchiveRouteImport } from './routes/stride/archive'
 import { Route as StrideHistoryRouteImport } from './routes/stride/history'
 import { Route as StrideInsightsRouteImport } from './routes/stride/insights'
 import { Route as StrideJourneysRouteImport } from './routes/stride/journeys'
@@ -35,6 +35,11 @@ const IndexRoute = IndexRouteImport.update({
 const LoginRoute = LoginRouteImport.update({
   id: '/login',
   path: '/login',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const MomentsRoute = MomentsRouteImport.update({
+  id: '/moments',
+  path: '/moments',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SetupRoute = SetupRouteImport.update({
@@ -70,11 +75,6 @@ const LedgerTodayRoute = LedgerTodayRouteImport.update({
 const StrideAchievementsRoute = StrideAchievementsRouteImport.update({
   id: '/stride/achievements',
   path: '/stride/achievements',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const StrideArchiveRoute = StrideArchiveRouteImport.update({
-  id: '/stride/archive',
-  path: '/stride/archive',
   getParentRoute: () => rootRouteImport,
 } as any)
 const StrideHistoryRoute = StrideHistoryRouteImport.update({
@@ -116,6 +116,7 @@ const StrideJourneysNewRoute = StrideJourneysNewRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
+  '/moments': typeof MomentsRoute
   '/setup': typeof SetupRoute
   '/developer/events': typeof DeveloperEventsRoute
   '/ledger/commitments': typeof LedgerCommitmentsRoute
@@ -123,7 +124,6 @@ export interface FileRoutesByFullPath {
   '/ledger/insights': typeof LedgerInsightsRoute
   '/ledger/today': typeof LedgerTodayRoute
   '/stride/achievements': typeof StrideAchievementsRoute
-  '/stride/archive': typeof StrideArchiveRoute
   '/stride/history': typeof StrideHistoryRoute
   '/stride/insights': typeof StrideInsightsRoute
   '/stride/journeys': typeof StrideJourneysRouteWithChildren
@@ -135,6 +135,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
+  '/moments': typeof MomentsRoute
   '/setup': typeof SetupRoute
   '/developer/events': typeof DeveloperEventsRoute
   '/ledger/commitments': typeof LedgerCommitmentsRoute
@@ -142,7 +143,6 @@ export interface FileRoutesByTo {
   '/ledger/insights': typeof LedgerInsightsRoute
   '/ledger/today': typeof LedgerTodayRoute
   '/stride/achievements': typeof StrideAchievementsRoute
-  '/stride/archive': typeof StrideArchiveRoute
   '/stride/history': typeof StrideHistoryRoute
   '/stride/insights': typeof StrideInsightsRoute
   '/stride/today': typeof StrideTodayRoute
@@ -154,6 +154,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
+  '/moments': typeof MomentsRoute
   '/setup': typeof SetupRoute
   '/developer/events': typeof DeveloperEventsRoute
   '/ledger/commitments': typeof LedgerCommitmentsRoute
@@ -161,7 +162,6 @@ export interface FileRoutesById {
   '/ledger/insights': typeof LedgerInsightsRoute
   '/ledger/today': typeof LedgerTodayRoute
   '/stride/achievements': typeof StrideAchievementsRoute
-  '/stride/archive': typeof StrideArchiveRoute
   '/stride/history': typeof StrideHistoryRoute
   '/stride/insights': typeof StrideInsightsRoute
   '/stride/journeys': typeof StrideJourneysRouteWithChildren
@@ -175,6 +175,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/login'
+    | '/moments'
     | '/setup'
     | '/developer/events'
     | '/ledger/commitments'
@@ -182,7 +183,6 @@ export interface FileRouteTypes {
     | '/ledger/insights'
     | '/ledger/today'
     | '/stride/achievements'
-    | '/stride/archive'
     | '/stride/history'
     | '/stride/insights'
     | '/stride/journeys'
@@ -194,6 +194,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/login'
+    | '/moments'
     | '/setup'
     | '/developer/events'
     | '/ledger/commitments'
@@ -201,7 +202,6 @@ export interface FileRouteTypes {
     | '/ledger/insights'
     | '/ledger/today'
     | '/stride/achievements'
-    | '/stride/archive'
     | '/stride/history'
     | '/stride/insights'
     | '/stride/today'
@@ -212,6 +212,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/login'
+    | '/moments'
     | '/setup'
     | '/developer/events'
     | '/ledger/commitments'
@@ -219,7 +220,6 @@ export interface FileRouteTypes {
     | '/ledger/insights'
     | '/ledger/today'
     | '/stride/achievements'
-    | '/stride/archive'
     | '/stride/history'
     | '/stride/insights'
     | '/stride/journeys'
@@ -232,6 +232,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   LoginRoute: typeof LoginRoute
+  MomentsRoute: typeof MomentsRoute
   SetupRoute: typeof SetupRoute
   DeveloperEventsRoute: typeof DeveloperEventsRoute
   LedgerCommitmentsRoute: typeof LedgerCommitmentsRoute
@@ -239,7 +240,6 @@ export interface RootRouteChildren {
   LedgerInsightsRoute: typeof LedgerInsightsRoute
   LedgerTodayRoute: typeof LedgerTodayRoute
   StrideAchievementsRoute: typeof StrideAchievementsRoute
-  StrideArchiveRoute: typeof StrideArchiveRoute
   StrideHistoryRoute: typeof StrideHistoryRoute
   StrideInsightsRoute: typeof StrideInsightsRoute
   StrideJourneysRoute: typeof StrideJourneysRouteWithChildren
@@ -260,6 +260,13 @@ declare module '@tanstack/react-router' {
       path: '/login'
       fullPath: '/login'
       preLoaderRoute: typeof LoginRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/moments': {
+      id: '/moments'
+      path: '/moments'
+      fullPath: '/moments'
+      preLoaderRoute: typeof MomentsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/setup': {
@@ -309,13 +316,6 @@ declare module '@tanstack/react-router' {
       path: '/stride/achievements'
       fullPath: '/stride/achievements'
       preLoaderRoute: typeof StrideAchievementsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/stride/archive': {
-      id: '/stride/archive'
-      path: '/stride/archive'
-      fullPath: '/stride/archive'
-      preLoaderRoute: typeof StrideArchiveRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/stride/history': {
@@ -389,6 +389,7 @@ const StrideJourneysRouteWithChildren = StrideJourneysRoute._addFileChildren(
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   LoginRoute: LoginRoute,
+  MomentsRoute: MomentsRoute,
   SetupRoute: SetupRoute,
   DeveloperEventsRoute: DeveloperEventsRoute,
   LedgerCommitmentsRoute: LedgerCommitmentsRoute,
@@ -396,7 +397,6 @@ const rootRouteChildren: RootRouteChildren = {
   LedgerInsightsRoute: LedgerInsightsRoute,
   LedgerTodayRoute: LedgerTodayRoute,
   StrideAchievementsRoute: StrideAchievementsRoute,
-  StrideArchiveRoute: StrideArchiveRoute,
   StrideHistoryRoute: StrideHistoryRoute,
   StrideInsightsRoute: StrideInsightsRoute,
   StrideJourneysRoute: StrideJourneysRouteWithChildren,

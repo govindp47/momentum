@@ -18,6 +18,17 @@ import {
   Trophy,
   type LucideIcon,
 } from "lucide-react";
+import { journeyCategoryMetadata } from "@/lib/journey-categories";
+import {
+  ACHIEVEMENT_CATEGORIES,
+  achievementIconForCriteria,
+  achievementPresets,
+} from "@/lib/journey-achievements";
+import type {
+  AchievementDetailResponse,
+  AchievementResponse,
+  JourneyCategory,
+} from "@/types/stride";
 
 // Map from backend tracking_method or a UI icon-key to a Lucide icon.
 export const journeyMethodIcons: Record<string, LucideIcon> = {
@@ -46,7 +57,35 @@ export const achievementIcons: Record<string, LucideIcon> = {
   orbit: Orbit,
 };
 
+/** The same preset and custom emblems for portrait cards, mini cards, and previews. */
+export function resolveAchievementEmblem(
+  achievement: Pick<AchievementResponse, "key" | "title" | "stone"> &
+    Partial<Pick<AchievementResponse, "condition">>,
+  detail?: AchievementDetailResponse,
+) {
+  const preset = achievementPresets.find(
+    (item) =>
+      item.title === achievement.title &&
+      ACHIEVEMENT_CATEGORIES[item.category].stone === achievement.stone,
+  );
+  const kind =
+    detail?.criterion.version === 2
+      ? detail.criterion.criteria.kind
+      : (detail?.criterion.kind ?? achievement.condition ?? undefined);
+  return (
+    achievementIcons[achievement.key] ??
+    achievementIconForCriteria(kind, preset)
+  );
+}
+
 /** Resolve the best icon for a journey from the API response. */
-export function resolveJourneyIcon(trackingMethod: string): LucideIcon {
-  return journeyMethodIcons[trackingMethod] ?? Target;
+export function resolveJourneyIcon(
+  category: JourneyCategory,
+  trackingMethod?: string,
+): LucideIcon {
+  return (
+    journeyCategoryMetadata[category]?.icon ??
+    journeyMethodIcons[trackingMethod ?? ""] ??
+    Target
+  );
 }

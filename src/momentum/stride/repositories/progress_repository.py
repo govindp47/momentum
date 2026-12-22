@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import date, datetime
+from decimal import Decimal
+from uuid import UUID
 
 from momentum.stride.domain.enums import EventType
 from momentum.stride.domain.errors import ProgressEventNotFound
@@ -24,6 +26,7 @@ def _row_to_event(row: sqlite3.Row) -> ProgressEvent:
         occurred_at=datetime.fromisoformat(row["occurred_at"]),
         note=row["note"],
         created_at=datetime.fromisoformat(row["created_at"]),
+        historical_chapter_reward=bool(row["historical_chapter_reward"]),
     )
 
 
@@ -82,6 +85,39 @@ class ProgressRepository:
             raise RuntimeError("Failed to obtain ID for newly created progress event.")
 
         return self.get_by_id(event_id)
+
+    def get_operation(self, operation_id: UUID) -> tuple[str, int | None] | None:
+        row = self._conn.execute(
+            """SELECT request_digest, event_id FROM stride_progress_operations
+               WHERE operation_id = ?""",
+            (str(operation_id),),
+        ).fetchone()
+        return (row["request_digest"], row["event_id"]) if row is not None else None
+
+    def record_operation(self, operation_id: UUID, digest: str, event_id: int) -> None:
+        self._conn.execute(
+            """INSERT INTO stride_progress_operations(operation_id, request_digest, event_id)
+               VALUES (?, ?, ?)""",
+            (str(operation_id), digest, event_id),
+        )
+
+    def compilation_checkpoint(self, journey_id: int) -> tuple[int | None, Decimal] | None:
+        row = self._conn.execute(
+            "SELECT last_event_id, total FROM stride_journey_compilations WHERE journey_id = ?",
+            (journey_id,),
+        ).fetchone()
+        return (row["last_event_id"], Decimal(row["total"])) if row is not None else None
+
+    def save_compilation_checkpoint(
+        self, journey_id: int, last_event_id: int | None, total: Decimal
+    ) -> None:
+        self._conn.execute(
+            """INSERT INTO stride_journey_compilations(journey_id, last_event_id, total)
+               VALUES (?, ?, ?)
+               ON CONFLICT(journey_id) DO UPDATE SET last_event_id = excluded.last_event_id,
+                                                     total = excluded.total""",
+            (journey_id, last_event_id, str(total)),
+        )
 
     def get_by_id(self, event_id: int) -> ProgressEvent:
         """Return a progress event by ID."""
@@ -181,6 +217,23 @@ class ProgressRepository:
 
         return _row_to_event(row) if row is not None else None
 
+    def find_event_for_milestone(
+        self,
+        milestone_id: int,
+    ) -> ProgressEvent | None:
+        """Return the latest progress event associated with a chapter/milestone."""
+        row = self._conn.execute(
+            """
+            SELECT *
+            FROM progress_events
+            WHERE milestone_id = ?
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (milestone_id,),
+        ).fetchone()
+        return _row_to_event(row) if row is not None else None
+
     def sum_value_for_journey(
         self,
         journey_id: int,
@@ -188,10 +241,11 @@ class ProgressRepository:
         start_date: date | None = None,
         end_date: date | None = None,
     ) -> float:
-        """Return the sum of numeric progress values."""
+        """Sum numeric progress in decimal, as the typed criteria evaluator does."""
         conditions = [
             "journey_id = ?",
             "event_type = ?",
+            "value IS NOT NULL",
         ]
         params: list[object] = [
             journey_id,
@@ -205,16 +259,16 @@ class ProgressRepository:
             end_date,
         )
 
-        row = self._conn.execute(
+        rows = self._conn.execute(
             f"""
-            SELECT COALESCE(SUM(value), 0)
+            SELECT value
             FROM progress_events
             WHERE {" AND ".join(conditions)}
             """,
             params,
-        ).fetchone()
+        )
 
-        return float(row[0])
+        return float(sum((Decimal(str(row[0])) for row in rows), Decimal(0)))
 
     def sum_duration_for_journey(
         self,
@@ -400,6 +454,23 @@ class ProgressRepository:
         ).fetchone()
 
         return int(row[0])
+
+    def activity_dates(self, journey_id: int) -> list[date]:
+        """Return distinct recorded calendar days, keeping the event's local date."""
+        rows = self._conn.execute(
+            """SELECT DISTINCT substr(occurred_at, 1, 10) AS day FROM progress_events
+               WHERE journey_id = ? ORDER BY day""",
+            (journey_id,),
+        )
+        return [date.fromisoformat(row["day"]) for row in rows]
+
+    def has_history(self, journey_id: int) -> bool:
+        """Check for either kind of recorded checkpoint."""
+        row = self._conn.execute(
+            "SELECT EXISTS(SELECT 1 FROM progress_events WHERE journey_id = ?)",
+            (journey_id,),
+        ).fetchone()
+        return bool(row[0])
 
     def total_event_count(self) -> int:
         """Return the total number of normal progress events."""

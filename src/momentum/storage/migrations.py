@@ -12,7 +12,11 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
+
+from momentum.storage.stride_achievements_v11 import backfill_stride_achievements_v11
+from momentum.storage.stride_rewards_v14 import backfill_fractional_goals_v14
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +28,8 @@ class Migration:
     version: int
     description: str
     statements: tuple[str, ...]
+    backfill: Callable[[sqlite3.Connection], None] | None = None
+    rebuilds_referenced_tables: bool = False
 
 
 # ── Migration definitions ─────────────────────────────────────────────────────
@@ -415,6 +421,536 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=8,
+        description="Preserve journey state across archival",
+        statements=(
+            """
+            ALTER TABLE journeys
+            ADD COLUMN archived_from_status TEXT
+                CHECK (
+                    archived_from_status IN (
+                        'active',
+                        'paused',
+                        'completed'
+                    )
+                )
+            """,
+            # Earlier schemas discarded the pre-archive state. Active is the
+            # only safe fallback for those already-archived journeys.
+            """
+            UPDATE journeys
+            SET archived_from_status = 'active'
+            WHERE status = 'archived'
+            """,
+        ),
+    ),
+    Migration(
+        version=9,
+        description="Journey categories, logging presets, chapters, and custom achievements",
+        statements=(
+            """
+            ALTER TABLE journeys
+            ADD COLUMN category TEXT NOT NULL DEFAULT 'creative_projects'
+                CHECK (
+                    category IN (
+                        'health_fitness',
+                        'mind_wellbeing',
+                        'learning_skills',
+                        'career_business',
+                        'money_finance',
+                        'relationships_family',
+                        'home_lifestyle',
+                        'creative_projects',
+                        'travel_adventure',
+                        'community_contribution'
+                    )
+                )
+            """,
+            """
+            ALTER TABLE journeys
+            ADD COLUMN quick_add_values TEXT NOT NULL DEFAULT '[]'
+            """,
+            """
+            ALTER TABLE journeys
+            ADD COLUMN chapter_mode TEXT
+                CHECK (chapter_mode IN ('individual', 'repeating'))
+            """,
+            """
+            ALTER TABLE journeys
+            ADD COLUMN chapter_blueprint TEXT
+            """,
+            # Existing count journeys remain immediately loggable and receive
+            # a neutral repeated-chapter title. Other legacy methods retain
+            # NULL chapter configuration.
+            """
+            UPDATE journeys
+            SET
+                chapter_mode = 'repeating',
+                chapter_blueprint = 'Progress'
+            WHERE tracking_method = 'count'
+            """,
+            """
+            CREATE TABLE journey_achievements (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                journey_id  INTEGER NOT NULL,
+                title       TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                condition   TEXT NOT NULL CHECK (
+                    condition IN (
+                        'total_progress',
+                        'streak_days',
+                        'single_log'
+                    )
+                ),
+                threshold   REAL NOT NULL CHECK (threshold > 0),
+                stone       TEXT NOT NULL CHECK (
+                    stone IN (
+                        'lodestar',
+                        'crucible',
+                        'verdure',
+                        'tidemark',
+                        'emberwake',
+                        'concord'
+                    )
+                ),
+                position    INTEGER NOT NULL CHECK (position >= 0),
+                created_at  TEXT NOT NULL,
+
+                FOREIGN KEY (journey_id)
+                    REFERENCES journeys(id)
+                    ON DELETE CASCADE,
+
+                UNIQUE (journey_id, position)
+            )
+            """,
+            """
+            CREATE INDEX idx_journey_achievements_journey
+            ON journey_achievements(journey_id, position)
+            """,
+        ),
+    ),
+    Migration(
+        version=10,
+        description="Append-only application-wide Moments postings",
+        statements=(
+            """
+            CREATE TABLE moment_transactions (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT CHECK (id > 0),
+                kind            TEXT NOT NULL CHECK (kind IN ('award', 'reversal', 'reinstatement')),
+                source_context  TEXT NOT NULL CHECK (length(trim(source_context)) > 0),
+                source_type     TEXT NOT NULL CHECK (length(trim(source_type)) > 0),
+                source_id       TEXT NOT NULL CHECK (length(trim(source_id)) > 0),
+                entitlement_key TEXT NOT NULL CHECK (length(trim(entitlement_key)) > 0),
+                reason          TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+                policy_version  INTEGER NOT NULL CHECK (typeof(policy_version) = 'integer' AND policy_version > 0),
+                base_amount     INTEGER NOT NULL CHECK (typeof(base_amount) = 'integer' AND base_amount > 0),
+                boost_bps       INTEGER NOT NULL CHECK (typeof(boost_bps) = 'integer' AND boost_bps > 0),
+                amount          INTEGER NOT NULL CHECK (typeof(amount) = 'integer' AND amount != 0),
+                effective_at    TEXT NOT NULL,
+                recorded_at     TEXT NOT NULL,
+                reverses_id     INTEGER UNIQUE REFERENCES moment_transactions(id),
+                CHECK ((kind = 'award') = (reverses_id IS NULL)),
+                CHECK ((kind = 'reversal') = (amount < 0)),
+                CHECK (typeof(base_amount * boost_bps + 5000) = 'integer'),
+                CHECK (abs(amount) = (base_amount * boost_bps + 5000) / 10000)
+            )
+            """,
+            """
+            CREATE UNIQUE INDEX idx_moments_initial_award
+            ON moment_transactions(source_context, entitlement_key) WHERE kind = 'award'
+            """,
+            """
+            CREATE TRIGGER validate_moment_correction BEFORE INSERT ON moment_transactions
+            WHEN NEW.reverses_id IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM moment_transactions p
+                WHERE p.id = NEW.reverses_id AND p.amount = -NEW.amount
+                  AND p.source_context = NEW.source_context AND p.source_type = NEW.source_type
+                  AND p.source_id = NEW.source_id AND p.entitlement_key = NEW.entitlement_key
+                  AND p.reason = NEW.reason AND p.policy_version = NEW.policy_version
+                  AND p.base_amount = NEW.base_amount AND p.boost_bps = NEW.boost_bps
+            )
+            BEGIN SELECT RAISE(ABORT, 'Invalid Moments correction'); END
+            """,
+            """
+            CREATE TRIGGER protect_moment_update BEFORE UPDATE ON moment_transactions
+            BEGIN SELECT RAISE(ABORT, 'Moments postings are immutable'); END
+            """,
+            """
+            CREATE TRIGGER protect_moment_delete BEFORE DELETE ON moment_transactions
+            BEGIN SELECT RAISE(ABORT, 'Moments postings are immutable'); END
+            """,
+            # SQLite REPLACE can implicitly delete conflicting rows without firing DELETE triggers.
+            """
+            CREATE TRIGGER protect_moment_replacement BEFORE INSERT ON moment_transactions
+            WHEN EXISTS (SELECT 1 FROM moment_transactions WHERE id = NEW.id)
+              OR EXISTS (SELECT 1 FROM moment_transactions WHERE reverses_id = NEW.reverses_id)
+              OR (NEW.kind = 'award' AND EXISTS (
+                  SELECT 1 FROM moment_transactions WHERE kind = 'award'
+                    AND source_context = NEW.source_context AND entitlement_key = NEW.entitlement_key
+              ))
+            BEGIN SELECT RAISE(ABORT, 'Moments postings are immutable'); END
+            """,
+        ),
+    ),
+    Migration(
+        version=11,
+        description="Versioned Stride achievements and historical completion evidence",
+        statements=(
+            """ALTER TABLE journeys ADD COLUMN boost_policy_version INTEGER NOT NULL DEFAULT 1
+               CHECK (typeof(boost_policy_version) = 'integer' AND boost_policy_version > 0)""",
+            "ALTER TABLE journey_achievements RENAME TO journey_achievements_v9",
+            "DROP INDEX idx_journey_achievements_journey",
+            """
+            CREATE TABLE journey_achievements (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                journey_id INTEGER NOT NULL REFERENCES journeys(id) ON DELETE CASCADE,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                stone TEXT NOT NULL CHECK (stone IN (
+                    'lodestar', 'crucible', 'verdure', 'tidemark', 'emberwake', 'concord'
+                )),
+                position INTEGER NOT NULL CHECK (position >= 0),
+                created_at TEXT NOT NULL,
+                criterion TEXT NOT NULL CHECK (
+                    json_valid(criterion) AND json_type(criterion, '$.version') IS 'integer'
+                    AND json_extract(criterion, '$.version') > 0
+                    AND json_type(criterion, '$.kind') IS 'text'
+                    AND length(trim(json_extract(criterion, '$.kind'))) > 0
+                    AND (json_extract(criterion, '$.version') != 1 OR (
+                        json_extract(criterion, '$.kind') IN ('total_progress', 'single_log', 'streak_days')
+                        AND COALESCE(json_type(criterion, '$.threshold') IN ('real','integer'), 0)
+                        AND json_extract(criterion, '$.threshold') > 0
+                    ))
+                ),
+                progress TEXT NOT NULL DEFAULT '{"version":1,"value":0}' CHECK (
+                    json_valid(progress) AND json_type(progress, '$.version') IS 'integer'
+                    AND json_extract(progress, '$.version') > 0
+                    AND (json_extract(progress, '$.version') != 1 OR (
+                        COALESCE(json_type(progress, '$.value') IN ('real','integer'), 0)
+                        AND json_extract(progress, '$.value') >= 0
+                    ))
+                ),
+                completed_at TEXT,
+                completion_event_id INTEGER REFERENCES progress_events(id) ON DELETE SET NULL,
+                historical_completed_at TEXT,
+                moment_transaction_id INTEGER UNIQUE REFERENCES moment_transactions(id),
+                CHECK (completion_event_id IS NULL OR completed_at IS NOT NULL),
+                UNIQUE (journey_id, position)
+            )
+            """,
+            "CREATE INDEX idx_journey_achievements_journey ON journey_achievements(journey_id, position)",
+            """CREATE INDEX idx_journey_achievements_completion_event ON journey_achievements(completion_event_id)
+               WHERE completion_event_id IS NOT NULL""",
+        ),
+        backfill=backfill_stride_achievements_v11,
+    ),
+    Migration(
+        version=12,
+        description="Stride reward eligibility baseline and progress operation receipts",
+        statements=(
+            """CREATE INDEX idx_moment_entitlement_history
+               ON moment_transactions(source_context, entitlement_key, id DESC)""",
+            """CREATE TABLE stride_progress_operations (
+                   operation_id TEXT PRIMARY KEY NOT NULL,
+                   request_digest TEXT NOT NULL,
+                   event_id INTEGER UNIQUE REFERENCES progress_events(id) ON DELETE SET NULL
+               )""",
+            """ALTER TABLE journeys ADD COLUMN historical_goal_met INTEGER NOT NULL DEFAULT 0
+               CHECK (historical_goal_met IN (0, 1))""",
+            """ALTER TABLE milestones ADD COLUMN historical_completion INTEGER NOT NULL DEFAULT 0
+               CHECK (historical_completion IN (0, 1))""",
+            """UPDATE milestones SET historical_completion = 1 WHERE status = 'completed'""",
+            """UPDATE journey_achievements SET historical_completed_at = completed_at
+               WHERE completed_at IS NOT NULL AND historical_completed_at IS NULL""",
+            # Snapshot only goals already eligible at activation, including archived completions.
+            """UPDATE journeys SET historical_goal_met = 1
+               WHERE (status = 'completed' OR (status = 'archived' AND archived_from_status = 'completed'))
+               AND CASE tracking_method
+                   WHEN 'milestone' THEN
+                       EXISTS (SELECT 1 FROM milestones WHERE journey_id = journeys.id)
+                       AND NOT EXISTS (SELECT 1 FROM milestones
+                                       WHERE journey_id = journeys.id AND status != 'completed')
+                   WHEN 'duration' THEN
+                       (SELECT COALESCE(SUM(duration_seconds), 0) / 3600.0 FROM progress_events
+                        WHERE journey_id = journeys.id AND event_type = 'progress') >= target_value
+                   ELSE
+                       (SELECT COALESCE(SUM(value), 0) FROM progress_events
+                        WHERE journey_id = journeys.id AND event_type = 'progress') >= target_value
+                   END""",
+        ),
+    ),
+    Migration(
+        version=13,
+        description="Effective lifecycle completion evidence for Stride finish criteria",
+        statements=(
+            "ALTER TABLE journeys ADD COLUMN completed_at TEXT",
+            """ALTER TABLE journeys ADD COLUMN completion_event_id INTEGER
+               REFERENCES progress_events(id) ON DELETE SET NULL""",
+            """CREATE INDEX idx_journeys_completion_event ON journeys(completion_event_id)
+               WHERE completion_event_id IS NOT NULL""",
+        ),
+    ),
+    Migration(
+        version=14,
+        description="Reconcile chapter timestamps and fractional historical goals",
+        statements=(
+            """UPDATE milestones AS m
+               SET completed_at = COALESCE((
+                   SELECT e.occurred_at FROM progress_events AS e
+                   WHERE e.milestone_id = m.id AND e.journey_id = m.journey_id
+                     AND e.event_type = 'progress'
+                   ORDER BY e.id DESC LIMIT 1
+               ), m.completed_at)
+               WHERE m.status = 'completed' AND m.journey_id IN (
+                   SELECT id FROM journeys
+                   WHERE tracking_method = 'count' AND chapter_mode = 'individual'
+               )""",
+        ),
+        backfill=backfill_fractional_goals_v14,
+    ),
+    Migration(
+        version=15,
+        description="Stride chronological reward reconciliation",
+        statements=(
+            """CREATE TABLE stride_journey_compilations (
+                   journey_id INTEGER PRIMARY KEY REFERENCES journeys(id) ON DELETE CASCADE,
+                   last_event_id INTEGER REFERENCES progress_events(id) ON DELETE SET NULL,
+                   total TEXT NOT NULL
+               )""",
+            """CREATE INDEX idx_stride_compilation_event ON stride_journey_compilations(last_event_id)
+               WHERE last_event_id IS NOT NULL""",
+            """ALTER TABLE progress_events ADD COLUMN historical_chapter_reward INTEGER NOT NULL
+               DEFAULT 0 CHECK (historical_chapter_reward IN (0, 1))""",
+            """UPDATE progress_events AS e SET historical_chapter_reward = 1
+               WHERE e.event_type = 'progress' AND e.milestone_id IS NULL
+                 AND EXISTS (SELECT 1 FROM journeys AS j WHERE j.id = e.journey_id
+                             AND j.tracking_method = 'count' AND j.chapter_mode IS NOT 'individual')
+                 AND NOT EXISTS (
+                     SELECT 1 FROM moment_transactions AS m WHERE m.source_context = 'stride'
+                       AND m.entitlement_key = 'journey:' || e.journey_id || ':progress_event:' || e.id
+                 )""",
+            "DROP TRIGGER validate_moment_correction",
+            """
+            CREATE TRIGGER validate_moment_correction BEFORE INSERT ON moment_transactions
+            WHEN NEW.reverses_id IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM moment_transactions p
+                WHERE p.id = NEW.reverses_id
+                  AND p.source_context = NEW.source_context AND p.source_type = NEW.source_type
+                  AND p.source_id = NEW.source_id AND p.entitlement_key = NEW.entitlement_key
+                  AND p.reason = NEW.reason AND p.policy_version = NEW.policy_version
+                  AND p.base_amount = NEW.base_amount
+                  AND ((p.amount = -NEW.amount AND p.boost_bps = NEW.boost_bps)
+                       OR (NEW.kind = 'reinstatement' AND NEW.source_context = 'stride'
+                           AND p.kind = 'reversal'))
+            )
+            BEGIN SELECT RAISE(ABORT, 'Invalid Moments correction'); END
+            """,
+        ),
+    ),
+    Migration(
+        version=16,
+        description="Stride journey start and pause history",
+        rebuilds_referenced_tables=True,
+        statements=(
+            """
+            CREATE TABLE journeys_v16 (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                description TEXT NOT NULL DEFAULT '',
+                tracking_method TEXT NOT NULL
+                    CHECK (tracking_method IN ('milestone', 'count', 'quantity', 'duration')),
+                target_value REAL NOT NULL CHECK (target_value > 0),
+                unit TEXT,
+                status TEXT NOT NULL DEFAULT 'active'
+                    CHECK (status IN ('planned', 'active', 'paused', 'completed', 'archived')),
+                start_date TEXT NOT NULL,
+                target_date TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                archived_from_status TEXT
+                    CHECK (archived_from_status IN ('active', 'paused', 'completed')),
+                category TEXT NOT NULL DEFAULT 'creative_projects'
+                    CHECK (category IN (
+                        'health_fitness', 'mind_wellbeing', 'learning_skills', 'career_business',
+                        'money_finance', 'relationships_family', 'home_lifestyle',
+                        'creative_projects', 'travel_adventure', 'community_contribution'
+                    )),
+                quick_add_values TEXT NOT NULL DEFAULT '[]',
+                chapter_mode TEXT CHECK (chapter_mode IN ('individual', 'repeating')),
+                chapter_blueprint TEXT,
+                boost_policy_version INTEGER NOT NULL DEFAULT 1
+                    CHECK (typeof(boost_policy_version) = 'integer' AND boost_policy_version > 0),
+                historical_goal_met INTEGER NOT NULL DEFAULT 0
+                    CHECK (historical_goal_met IN (0, 1)),
+                completed_at TEXT,
+                completion_event_id INTEGER REFERENCES progress_events(id) ON DELETE SET NULL,
+                started_at TEXT,
+                CHECK (status != 'planned' OR started_at IS NULL)
+            )
+            """,
+            # Older journeys had a start date but no precise start timestamp.
+            """
+            INSERT INTO journeys_v16 (
+                id, name, description, tracking_method, target_value, unit, status, start_date,
+                target_date, created_at, updated_at, archived_from_status, category,
+                quick_add_values, chapter_mode, chapter_blueprint, boost_policy_version,
+                historical_goal_met, completed_at, completion_event_id, started_at
+            )
+            SELECT
+                id, name, description, tracking_method, target_value, unit, status, start_date,
+                target_date, created_at, updated_at, archived_from_status, category,
+                quick_add_values, chapter_mode, chapter_blueprint, boost_policy_version,
+                historical_goal_met, completed_at, completion_event_id, start_date || 'T00:00:00'
+            FROM journeys
+            """,
+            # Moments source references use journey IDs. Preserve the sequence even after deletes.
+            "DELETE FROM sqlite_sequence WHERE name = 'journeys_v16'",
+            """INSERT INTO sqlite_sequence (name, seq)
+               SELECT 'journeys_v16', seq FROM sqlite_sequence WHERE name = 'journeys'""",
+            "DROP TABLE journeys",
+            "ALTER TABLE journeys_v16 RENAME TO journeys",
+            "CREATE INDEX idx_journeys_status ON journeys(status)",
+            "CREATE INDEX idx_journeys_target_date ON journeys(target_date)",
+            """CREATE INDEX idx_journeys_completion_event ON journeys(completion_event_id)
+               WHERE completion_event_id IS NOT NULL""",
+            """
+            CREATE TABLE stride_journey_pauses (
+                id INTEGER PRIMARY KEY,
+                journey_id INTEGER NOT NULL REFERENCES journeys(id) ON DELETE CASCADE,
+                paused_at TEXT NOT NULL CHECK (julianday(paused_at) IS NOT NULL),
+                resumed_at TEXT CHECK (resumed_at IS NULL OR julianday(resumed_at) IS NOT NULL)
+            )
+            """,
+            """CREATE INDEX idx_stride_journey_pauses ON stride_journey_pauses(journey_id, id)""",
+            """CREATE UNIQUE INDEX idx_stride_journey_open_pause
+               ON stride_journey_pauses(journey_id) WHERE resumed_at IS NULL""",
+            # The old schema only recorded the latest update for unfinished journeys.
+            """INSERT INTO stride_journey_pauses (journey_id, paused_at)
+               SELECT id, updated_at FROM journeys
+               WHERE status = 'paused'
+                  OR (status = 'archived' AND archived_from_status IS NOT 'completed')""",
+        ),
+    ),
+    Migration(
+        version=17,
+        description="Stride journey restart groups",
+        statements=(
+            # The original journey ID is a group identifier that survives deletion.
+            """ALTER TABLE journeys ADD COLUMN restart_group_id INTEGER
+               CHECK (restart_group_id > 0 AND restart_group_id < id)""",
+            """CREATE INDEX idx_journeys_restart_group ON journeys(restart_group_id)
+               WHERE restart_group_id IS NOT NULL""",
+        ),
+    ),
+    Migration(
+        version=18,
+        description="Stride run numbers and shared journey names",
+        rebuilds_referenced_tables=True,
+        statements=(
+            """
+            CREATE TABLE journeys_v18 (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL COLLATE NOCASE,
+                description TEXT NOT NULL DEFAULT '',
+                tracking_method TEXT NOT NULL
+                    CHECK (tracking_method IN ('milestone', 'count', 'quantity', 'duration')),
+                target_value REAL NOT NULL CHECK (target_value > 0),
+                unit TEXT,
+                status TEXT NOT NULL DEFAULT 'active'
+                    CHECK (status IN ('planned', 'active', 'paused', 'completed', 'archived')),
+                start_date TEXT NOT NULL,
+                target_date TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                archived_from_status TEXT
+                    CHECK (archived_from_status IN ('active', 'paused', 'completed')),
+                category TEXT NOT NULL DEFAULT 'creative_projects'
+                    CHECK (category IN (
+                        'health_fitness', 'mind_wellbeing', 'learning_skills', 'career_business',
+                        'money_finance', 'relationships_family', 'home_lifestyle',
+                        'creative_projects', 'travel_adventure', 'community_contribution'
+                    )),
+                quick_add_values TEXT NOT NULL DEFAULT '[]',
+                chapter_mode TEXT CHECK (chapter_mode IN ('individual', 'repeating')),
+                chapter_blueprint TEXT,
+                boost_policy_version INTEGER NOT NULL DEFAULT 1
+                    CHECK (typeof(boost_policy_version) = 'integer' AND boost_policy_version > 0),
+                historical_goal_met INTEGER NOT NULL DEFAULT 0
+                    CHECK (historical_goal_met IN (0, 1)),
+                completed_at TEXT,
+                completion_event_id INTEGER REFERENCES progress_events(id) ON DELETE SET NULL,
+                started_at TEXT,
+                restart_group_id INTEGER CHECK (restart_group_id > 0 AND restart_group_id < id),
+                run_number INTEGER,
+                CHECK (status != 'planned' OR started_at IS NULL),
+                CHECK (
+                    (restart_group_id IS NULL AND run_number IS NULL)
+                    OR (restart_group_id IS NULL AND run_number IS 1)
+                    OR (restart_group_id IS NOT NULL
+                        AND typeof(run_number) = 'integer' AND run_number >= 2)
+                )
+            )
+            """,
+            """
+            WITH restarts AS (
+                SELECT id, restart_group_id,
+                       1 + ROW_NUMBER() OVER (PARTITION BY restart_group_id ORDER BY id) AS run_number
+                FROM journeys WHERE restart_group_id IS NOT NULL
+            )
+            INSERT INTO journeys_v18 (
+                id, name, description, tracking_method, target_value, unit, status, start_date,
+                target_date, created_at, updated_at, archived_from_status, category,
+                quick_add_values, chapter_mode, chapter_blueprint, boost_policy_version,
+                historical_goal_met, completed_at, completion_event_id, started_at,
+                restart_group_id, run_number
+            )
+            SELECT
+                j.id, j.name, j.description, j.tracking_method, j.target_value, j.unit, j.status,
+                j.start_date, j.target_date, j.created_at, j.updated_at, j.archived_from_status,
+                j.category, j.quick_add_values, j.chapter_mode, j.chapter_blueprint,
+                j.boost_policy_version, j.historical_goal_met, j.completed_at,
+                j.completion_event_id, j.started_at, j.restart_group_id,
+                CASE
+                    WHEN r.run_number IS NOT NULL THEN r.run_number
+                    WHEN EXISTS (SELECT 1 FROM restarts WHERE restart_group_id = j.id) THEN 1
+                END
+            FROM journeys AS j LEFT JOIN restarts AS r ON j.id = r.id
+            """,
+            "DELETE FROM sqlite_sequence WHERE name = 'journeys_v18'",
+            """INSERT INTO sqlite_sequence (name, seq)
+               SELECT 'journeys_v18', seq FROM sqlite_sequence WHERE name = 'journeys'""",
+            "DROP TABLE journeys",
+            "ALTER TABLE journeys_v18 RENAME TO journeys",
+            "CREATE INDEX idx_journeys_name ON journeys(name)",
+            "CREATE INDEX idx_journeys_status ON journeys(status)",
+            "CREATE INDEX idx_journeys_target_date ON journeys(target_date)",
+            """CREATE INDEX idx_journeys_completion_event ON journeys(completion_event_id)
+               WHERE completion_event_id IS NOT NULL""",
+            """CREATE INDEX idx_journeys_restart_group ON journeys(restart_group_id)
+               WHERE restart_group_id IS NOT NULL""",
+            """CREATE UNIQUE INDEX idx_journeys_run_number
+               ON journeys(COALESCE(restart_group_id, id), run_number)
+               WHERE run_number IS NOT NULL""",
+            """
+            CREATE TRIGGER enforce_journey_name_on_insert BEFORE INSERT ON journeys
+            WHEN EXISTS (
+                SELECT 1 FROM journeys AS j WHERE j.name = NEW.name
+                    AND COALESCE(j.restart_group_id, j.id) != COALESCE(NEW.restart_group_id, NEW.id)
+            )
+            BEGIN SELECT RAISE(ABORT, 'Journey name belongs to another group'); END
+            """,
+            """
+            CREATE TRIGGER enforce_journey_name_on_update
+            BEFORE UPDATE OF name, restart_group_id ON journeys
+            WHEN EXISTS (
+                SELECT 1 FROM journeys AS j WHERE j.name = NEW.name AND j.id != OLD.id
+                    AND COALESCE(j.restart_group_id, j.id) != COALESCE(NEW.restart_group_id, NEW.id)
+            )
+            BEGIN SELECT RAISE(ABORT, 'Journey name belongs to another group'); END
+            """,
+        ),
+    ),
 )
 
 
@@ -496,10 +1032,30 @@ def run_migrations(conn: sqlite3.Connection) -> None:
             migration.description,
         )
 
+        restore_foreign_keys = False
         try:
-            conn.execute("BEGIN")
+            if migration.rebuilds_referenced_tables:
+                # SQLite must disable cascades before the transaction that replaces a parent
+                # table. Foreign key enforcement is local to this connection.
+                restore_foreign_keys = bool(conn.execute("PRAGMA foreign_keys").fetchone()[0])
+                if restore_foreign_keys:
+                    conn.execute("PRAGMA foreign_keys = OFF")
+            conn.execute("BEGIN IMMEDIATE")
+            # Another API or CLI process may have upgraded while we waited for the writer lock.
+            if conn.execute(
+                "SELECT 1 FROM schema_migrations WHERE version = ?", (migration.version,)
+            ).fetchone():
+                conn.commit()
+                continue
             for statement in migration.statements:
                 conn.execute(statement)
+            if migration.backfill is not None:
+                migration.backfill(conn)
+            if (
+                migration.rebuilds_referenced_tables
+                and conn.execute("PRAGMA foreign_key_check").fetchone() is not None
+            ):
+                raise sqlite3.IntegrityError("Foreign key check failed after rebuilding tables.")
 
             conn.execute(
                 """
@@ -528,6 +1084,9 @@ def run_migrations(conn: sqlite3.Connection) -> None:
             if isinstance(exc, sqlite3.Error):
                 raise RuntimeError(f"Migration v{migration.version} failed: {exc}") from exc
             raise
+        finally:
+            if restore_foreign_keys:
+                conn.execute("PRAGMA foreign_keys = ON")
 
         logger.info(
             "Migration v%d applied successfully.",

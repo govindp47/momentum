@@ -7,12 +7,15 @@ historical corrections are reflected automatically.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from itertools import pairwise
 from math import ceil
 
-from momentum.stride.domain.enums import EventType, TrackingMethod
+from momentum.stride.domain.enums import CountChapterMode, EventType, JourneyStatus, TrackingMethod
+from momentum.stride.domain.journey_calendar import JourneyCalendar, JourneyPause
+from momentum.stride.domain.journey_compiler import effective_target, progress_value
 from momentum.stride.domain.models import (
     DailyActivity,
     Journey,
@@ -163,10 +166,28 @@ class StatsService:
         journey_repo: JourneyRepository,
         milestone_repo: MilestoneRepository,
         progress_repo: ProgressRepository,
+        *,
+        pause_history: Callable[[int], Sequence[JourneyPause]] | None = None,
+        clock: Callable[[], datetime] = datetime.now,
     ) -> None:
         self._journeys = journey_repo
         self._milestones = milestone_repo
         self._events = progress_repo
+        self._pause_history = pause_history
+        self._clock = clock
+
+    def _timeline(
+        self, journey: Journey, as_of: date, activity: list[date] | None = None
+    ) -> JourneyCalendar:
+        pauses = self._pause_history(journey.id) if self._pause_history is not None else ()
+        if pauses and activity is None:
+            activity = self._events.activity_dates(journey.id)
+        return JourneyCalendar(pauses, activity or (), as_of=as_of)
+
+    def _evaluation_day(self, journey: Journey) -> date:
+        if journey.completed_at is not None:
+            return journey.completed_at.date()
+        return self._clock().date()
 
     # ------------------------------------------------------------------
     # Progress summary
@@ -180,12 +201,13 @@ class StatsService:
         if journey.tracking_method == TrackingMethod.MILESTONE:
             return self._get_milestone_progress(journey)
 
+        checkpoint = self._events.compilation_checkpoint(journey.id)
         if journey.tracking_method == TrackingMethod.DURATION:
-            total_seconds = self._events.sum_duration_for_journey(
-                journey.id,
+            current_value = (
+                progress_value(journey, checkpoint[1])
+                if checkpoint is not None
+                else self._events.sum_duration_for_journey(journey.id) / 3600
             )
-
-            current_value = total_seconds / 3600.0
             event_count = self._events.event_count_for_journey(
                 journey.id,
             )
@@ -198,20 +220,32 @@ class StatsService:
                 milestones_total=0,
             )
 
-        current_value = self._events.sum_value_for_journey(
-            journey.id,
+        current_value = (
+            progress_value(journey, checkpoint[1])
+            if checkpoint is not None
+            else self._events.sum_value_for_journey(journey.id)
         )
 
         event_count = self._events.event_count_for_journey(
             journey.id,
         )
 
+        milestones_completed = 0
+        milestones_total = 0
+        if (
+            journey.tracking_method == TrackingMethod.COUNT
+            and journey.chapter_mode == CountChapterMode.INDIVIDUAL
+        ):
+            milestones_completed = self._milestones.count_completed_for_journey(journey.id)
+            milestones_total = self._milestones.count_for_journey(journey.id)
+
         return self._build_progress_summary(
             journey=journey,
             current_value=current_value,
             event_count=event_count,
-            milestones_completed=0,
-            milestones_total=0,
+            milestones_completed=milestones_completed,
+            milestones_total=milestones_total,
+            target_value=effective_target(journey, milestones_total),
         )
 
     def _get_milestone_progress(
@@ -225,7 +259,7 @@ class StatsService:
         )
 
         # A milestone journey's effective target is its milestone count.
-        target = float(total) if total > 0 else journey.target_value
+        target = effective_target(journey, total)
 
         return self._build_progress_summary(
             journey=journey,
@@ -277,11 +311,9 @@ class StatsService:
         Both normal progress events and milestone completion events count
         as activity.
         """
-        daily = self._events.daily_activity_for_journey(
-            journey.id,
-        )
+        active_dates = self._events.activity_dates(journey.id)
 
-        if not daily:
+        if not active_dates:
             return StreakInfo(
                 current_streak=0,
                 longest_streak=0,
@@ -289,15 +321,11 @@ class StatsService:
                 last_active_date=None,
             )
 
-        active_dates = sorted(activity.date for activity in daily)
-
-        longest_streak = self._calculate_longest_streak(
-            active_dates,
-        )
-
-        current_streak = self._calculate_current_streak(
-            active_dates,
-        )
+        as_of = self._evaluation_day(journey)
+        calendar = self._timeline(journey, as_of, active_dates)
+        active_ordinals = [calendar.ordinal(day) for day in active_dates]
+        longest_streak = self._calculate_longest_streak(active_ordinals)
+        current_streak = self._calculate_current_streak(active_ordinals, calendar.through(as_of))
 
         return StreakInfo(
             current_streak=current_streak,
@@ -308,7 +336,7 @@ class StatsService:
 
     @staticmethod
     def _calculate_longest_streak(
-        active_dates: list[date],
+        active_dates: list[int],
     ) -> int:
         if not active_dates:
             return 0
@@ -317,7 +345,7 @@ class StatsService:
         current = 1
 
         for previous, current_date in pairwise(active_dates):
-            if current_date - previous == timedelta(days=1):
+            if current_date - previous == 1:
                 current += 1
                 longest = max(longest, current)
             else:
@@ -327,17 +355,17 @@ class StatsService:
 
     @staticmethod
     def _calculate_current_streak(
-        active_dates: list[date],
+        active_dates: list[int],
+        today: int,
     ) -> int:
         if not active_dates:
             return 0
 
-        today = date.today()
         latest = active_dates[-1]
 
         # A streak is still current if the last activity was today or
         # yesterday. Older activity means the streak has ended.
-        if latest < today - timedelta(days=1):
+        if latest < today - 1:
             return 0
 
         streak = 1
@@ -347,7 +375,7 @@ class StatsService:
             reversed(active_dates),
             strict=False,
         ):
-            if current - previous != timedelta(days=1):
+            if current - previous != 1:
                 break
 
             streak += 1
@@ -364,22 +392,22 @@ class StatsService:
         progress: ProgressSummary,
     ) -> PaceInfo:
         """Calculate actual pace, required pace and projected completion."""
-        today = date.today()
-
-        days_elapsed = max(
-            1,
-            (today - journey.start_date).days + 1,
-        )
+        if journey.status == JourneyStatus.PLANNED:
+            return PaceInfo(0, None, 0.0, None, None, None)
+        as_of = self._evaluation_day(journey)
+        calendar = self._timeline(journey, as_of)
+        today = calendar.through(as_of)
+        days_elapsed = max(0, today - calendar.ordinal(journey.start_date) + 1)
 
         days_remaining: int | None = None
 
         if journey.target_date is not None:
-            days_remaining = (journey.target_date - today).days
+            days_remaining = calendar.through(journey.target_date) - today
 
-        actual_rate = self._calculate_actual_daily_rate(
-            journey,
-            progress,
-            days_elapsed,
+        actual_rate = (
+            self._calculate_actual_daily_rate(journey, progress, days_elapsed)
+            if days_elapsed
+            else 0.0
         )
 
         required_rate: float | None = None
@@ -393,13 +421,13 @@ class StatsService:
                 required_rate = progress.remaining / days_remaining
                 is_on_pace = actual_rate >= required_rate
             else:
-                # Target date has arrived/passed and target is still
-                # incomplete.
-                required_rate = float("inf")
+                # There are no days left on which to compute a required daily rate.
                 is_on_pace = False
 
         projected_completion_date = self._project_completion_date(
             today=today,
+            as_of=as_of,
+            calendar=calendar,
             remaining=progress.remaining,
             actual_rate=actual_rate,
         )
@@ -422,26 +450,19 @@ class StatsService:
         if journey.tracking_method == TrackingMethod.MILESTONE:
             return progress.milestones_completed / days_elapsed
 
-        if journey.tracking_method == TrackingMethod.DURATION:
-            total_seconds = self._events.sum_duration_for_journey(
-                journey.id,
-            )
-
-            total_hours = total_seconds / 3600.0
-
-            return total_hours / days_elapsed
-
         return progress.current_value / days_elapsed
 
     @staticmethod
     def _project_completion_date(
         *,
-        today: date,
+        today: int,
+        as_of: date,
+        calendar: JourneyCalendar,
         remaining: float,
         actual_rate: float,
     ) -> date | None:
         if remaining <= 0:
-            return today
+            return as_of
 
         if actual_rate <= 0:
             return None
@@ -450,7 +471,7 @@ class StatsService:
             remaining / actual_rate,
         )
 
-        return today + timedelta(days=days_to_finish)
+        return calendar.date_at(today + days_to_finish)
 
     # ------------------------------------------------------------------
     # Aggregate statistics

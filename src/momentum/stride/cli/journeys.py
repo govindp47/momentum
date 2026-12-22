@@ -249,7 +249,7 @@ def list_journeys(
         typer.Option(
             "--status",
             "-s",
-            help="active/paused/completed/archived",
+            help="planned/active/paused/completed/archived",
         ),
     ] = None,
 ) -> None:
@@ -262,7 +262,7 @@ def list_journeys(
                 parsed_status = JourneyStatus(status.lower())
             except ValueError as exc:
                 raise typer.BadParameter(
-                    "Expected active, paused, completed, or archived.",
+                    "Expected planned, active, paused, completed, or archived.",
                     param_hint="--status",
                 ) from exc
 
@@ -421,15 +421,15 @@ def resume_journey(
     _lifecycle("resume", journey)
 
 
-@app.command("complete")
-def complete_journey(
+@app.command("start")
+def start_journey(
     journey: Annotated[
         str,
         typer.Argument(help="Journey name or ID"),
     ],
 ) -> None:
-    """Mark a journey as completed."""
-    _lifecycle("complete", journey)
+    """Start a planned journey."""
+    _lifecycle("start", journey)
 
 
 @app.command("archive")
@@ -450,7 +450,7 @@ def reopen_journey(
         typer.Argument(help="Journey name or ID"),
     ],
 ) -> None:
-    """Reopen a completed journey."""
+    """Restore an archived journey."""
     _lifecycle("reopen", journey)
 
 
@@ -460,7 +460,7 @@ def _lifecycle(action: str, journey: str) -> None:
             operation = {
                 "pause": context.stride_journey_service.pause,
                 "resume": context.stride_journey_service.resume,
-                "complete": context.stride_journey_service.complete,
+                "start": context.stride_journey_service.start,
                 "archive": context.stride_journey_service.archive,
                 "reopen": context.stride_journey_service.reopen,
             }[action]

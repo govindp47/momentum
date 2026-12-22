@@ -31,6 +31,8 @@ def _create_quantity_journey() -> None:
     )
 
     assert result.exit_code == 0, result.output
+    started = runner.invoke(app, ["stride", "journey", "start", "Run 1000 km"])
+    assert started.exit_code == 0, started.output
 
 
 def _create_count_journey() -> None:
@@ -50,6 +52,8 @@ def _create_count_journey() -> None:
     )
 
     assert result.exit_code == 0, result.output
+    started = runner.invoke(app, ["stride", "journey", "start", "Gym 200 Days"])
+    assert started.exit_code == 0, started.output
 
 
 def _create_duration_journey() -> None:
@@ -71,6 +75,8 @@ def _create_duration_journey() -> None:
     )
 
     assert result.exit_code == 0, result.output
+    started = runner.invoke(app, ["stride", "journey", "start", "Study ML"])
+    assert started.exit_code == 0, started.output
 
 
 def _extract_event_id(output: str) -> str:
@@ -269,6 +275,8 @@ class TestProgressLogCLI:
         )
 
         assert result.exit_code == 0, result.output
+        started = runner.invoke(app, ["stride", "journey", "start", "DS"])
+        assert started.exit_code == 0, started.output
 
         result = runner.invoke(
             app,

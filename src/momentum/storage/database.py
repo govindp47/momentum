@@ -6,7 +6,7 @@ import sqlite3
 from collections.abc import Buffer, Generator, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from threading import RLock
+from threading import RLock, get_ident
 from typing import cast
 
 from momentum.storage.migrations import run_migrations
@@ -145,6 +145,7 @@ class Database:
     def __init__(self, db_path: Path) -> None:
         self._db_path = db_path
         self._conn: sqlite3.Connection | None = None
+        self._transaction_owner: int | None = None
 
     def connect(self) -> None:
         """Open and configure the database connection.
@@ -241,7 +242,7 @@ class Database:
         self.conn.rollback()
 
     @contextmanager
-    def transaction(self) -> Generator[None, None, None]:
+    def transaction(self, *, immediate: bool = False) -> Generator[None, None, None]:
         """Execute a block of database operations atomically.
 
         The transaction is committed when the block completes successfully.
@@ -257,8 +258,9 @@ class Database:
                     "Cannot start a transaction while another transaction is active.",
                 )
 
-            self.conn.execute("BEGIN")
+            self.conn.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
 
+            self._transaction_owner = get_ident()
             try:
                 yield
                 self.commit()
@@ -268,6 +270,13 @@ class Database:
                 except BaseException as rollback_error:
                     _add_cleanup_failure_note(primary_error, "Transaction rollback", rollback_error)
                 raise
+            finally:
+                self._transaction_owner = None
+
+    def require_transaction(self) -> None:
+        """Require a live transaction() scope owned by this caller's thread."""
+        if self._transaction_owner != get_ident() or not self.in_transaction:
+            raise RuntimeError("This operation requires a caller-owned Database.transaction().")
 
     def __enter__(self) -> Database:
         """Open the database for a context-managed lifetime."""

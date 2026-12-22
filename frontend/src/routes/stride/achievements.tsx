@@ -1,29 +1,42 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import {
-  Award,
-  Check,
-  Flame,
-  Lock,
-  Sparkles,
-  Target,
-  Trophy,
-} from "lucide-react";
+  addDays,
+  format,
+  parseISO,
+  startOfMonth,
+  subMonths,
+  subYears,
+} from "date-fns";
+import { LockKeyhole, Trophy } from "lucide-react";
 import { useState } from "react";
-import { AppShell, PageIntro } from "@/components/app-shell";
-import { Button } from "@/components/ui/button";
-import { FacetedStone } from "@/components/ui/faceted-stone";
+import { AppShell } from "@/components/app-shell";
+import { StridePageIntro } from "@/components/stride/stride-page-intro";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+  CollectionTally,
+  StoneAtlas,
+  TrophyChronicle,
+  type TrophyTally,
+} from "@/components/stride/achievement-collection-overview";
+import { resolveAchievementEmblem } from "@/components/stride/icons";
+import {
+  TrophyTrailControls,
+  type TrophySort,
+  type TrophyStatus,
+} from "@/components/stride/trophy-trail-controls";
+import type { DateRange } from "@/components/stride/stride-date-range-control";
+import { AchievementCard } from "@/components/ui/achievement-card";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { achievementIcons } from "@/components/stride/icons";
-import { useAchievements } from "@/hooks/queries/use-stride";
-import { getStoneByIndex } from "@/lib/stones";
-import type { AchievementResponse } from "@/types/stride";
+import {
+  formatLocalDate,
+  useAchievementCollection,
+} from "@/hooks/queries/use-stride";
+import { STONES, type StoneId } from "@/lib/stones";
+import { cn } from "@/lib/utils";
+import type {
+  AchievementDetailResponse,
+  AchievementResponse,
+} from "@/types/stride";
 
 export const Route = createFileRoute("/stride/achievements")({
   head: () => ({
@@ -39,370 +52,379 @@ export const Route = createFileRoute("/stride/achievements")({
   component: StrideAchievementsPage,
 });
 
+interface TrophyEntry {
+  award: AchievementResponse;
+  detail: AchievementDetailResponse | undefined;
+  date: Date | undefined;
+  day: string | undefined;
+  moments: number | null;
+}
+
+const trailGrid =
+  "grid grid-cols-[repeat(auto-fill,minmax(min(100%,8.15rem),1fr))] gap-x-3 gap-y-5 sm:grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))] sm:gap-x-5";
+
 function StrideAchievementsPage() {
-  const [tab, setTab] = useState<"earned" | "progress">("earned");
-  const [selected, setSelected] = useState<AchievementResponse | null>(null);
+  const [status, setStatus] = useState<TrophyStatus>("earned");
+  const [range, setRange] = useState<DateRange>({ kind: "30" });
+  const [sort, setSort] = useState<TrophySort>("recent");
+  const locked = status === "locked";
 
-  const { data: achievements, isLoading, error } = useAchievements();
+  const { collection, journeys, legacyQueries, detailsByJourney } =
+    useAchievementCollection(locked);
+  const lockQueries = [journeys, ...legacyQueries];
+  const loadingLocks =
+    locked && lockQueries.some((query) => !query.data && query.isPending);
+  const failedLocks =
+    locked && lockQueries.some((query) => !query.data && query.isError);
+  const details = new Map(
+    [...detailsByJourney.values()].flatMap((query) =>
+      (query.data?.achievements ?? []).map(
+        (detail) => [detail.key, detail] as const,
+      ),
+    ),
+  );
+  const entries = [
+    ...(collection.data ?? []),
+    ...legacyQueries.flatMap((query) =>
+      (query.data ?? []).filter((award) => !award.is_unlocked),
+    ),
+  ].map((award): TrophyEntry => {
+    const detail = details.get(award.key);
+    const configured = award.key.startsWith("custom:");
+    // Derived legacy trophies report the evaluation time instead of a historical unlock.
+    const date =
+      configured && award.unlocked_at ? parseISO(award.unlocked_at) : undefined;
+    return {
+      award,
+      detail,
+      date,
+      day: date && formatLocalDate(date),
+      moments:
+        award.is_unlocked && configured && !detail
+          ? null
+          : (detail?.moments_earned ?? 0),
+    };
+  });
 
-  const items =
-    achievements?.filter((a) =>
-      tab === "earned" ? a.is_unlocked : !a.is_unlocked,
-    ) ?? [];
+  const today = new Date();
+  const end = formatLocalDate(today);
+  const bounds =
+    range.kind === "custom"
+      ? range
+      : {
+          start: formatLocalDate(
+            range.kind === "year"
+              ? addDays(subYears(today, 1), 1)
+              : addDays(today, 1 - Number(range.kind)),
+          ),
+          end,
+        };
+  const earned = entries.filter(({ award }) => award.is_unlocked);
+  const visible = locked
+    ? entries.filter(({ award }) => !award.is_unlocked)
+    : earned.filter(
+        ({ day }) => day && day >= bounds.start && day <= bounds.end,
+      );
+  const tally = summarize(earned);
+  const filteredTally = summarize(visible);
+  visible.sort((a, b) => {
+    const byTitle = a.award.title.localeCompare(b.award.title);
+    if (locked || sort === "title") return byTitle;
+    const rewardOrder =
+      sort === "moments" && filteredTally.moments !== null
+        ? (b.moments ?? 0) - (a.moments ?? 0)
+        : 0;
+    const byDate = (b.date?.getTime() ?? 0) - (a.date?.getTime() ?? 0);
+    return rewardOrder || (sort === "oldest" ? -byDate : byDate) || byTitle;
+  });
 
-  const earnedCount = achievements?.filter((a) => a.is_unlocked).length ?? 0;
-  const totalCount = achievements?.length ?? 0;
-  const progressCount = Math.max(totalCount - earnedCount, 0);
-
-  const latestEarned = achievements?.find((a) => a.is_unlocked);
+  const months = Array.from({ length: 6 }, (_, index) => {
+    const first = subMonths(startOfMonth(today), 5 - index);
+    const month = format(first, "yyyy-MM");
+    const monthTally = summarize(
+      earned.filter(({ day }) => day?.startsWith(month)),
+    );
+    return {
+      month,
+      label: format(first, "MMM"),
+      count: monthTally.count,
+      moments: monthTally.moments,
+    };
+  });
+  const missingQueries = new Set(
+    earned.flatMap(({ award, moments }) => {
+      const query =
+        award.journey_id === null
+          ? undefined
+          : detailsByJourney.get(award.journey_id);
+      return moments === null && query ? [query] : [];
+    }),
+  );
+  const retryMoments = [...missingQueries].some((query) => !query.isFetching)
+    ? () => {
+        for (const query of missingQueries) {
+          if (!query.isFetching) void query.refetch();
+        }
+      }
+    : undefined;
 
   return (
     <AppShell subApp="stride">
-      <div className="mx-auto w-full max-w-5xl animate-fade-up space-y-7 pb-12 md:space-y-8">
-        <PageIntro
+      <div className="mx-auto w-full max-w-5xl animate-fade-up space-y-5 pb-12 md:space-y-6">
+        <StridePageIntro
+          icon={Trophy}
           eyebrow="QUIET PROOF"
           title="Achievements"
           description="Small markers of consistency, completion, and progress earned along the way."
-          action={
-            <div className="flex shrink-0 rounded-xl border border-border/70 bg-card/80 p-1 shadow-sm backdrop-blur-sm">
-              <button
-                key="earned"
-                type="button"
-                onClick={() => setTab("earned")}
-                aria-pressed={tab === "earned"}
-                className={`h-8 rounded-lg px-3 text-xs font-medium transition-colors ${
-                  tab === "earned"
-                    ? "bg-primary text-primary-foreground shadow-sm"
-                    : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-                }`}
-              >
-                Earned
-                {!isLoading && <span className="ml-1.5">{earnedCount}</span>}
-              </button>
-              <button
-                key="progress"
-                type="button"
-                onClick={() => setTab("progress")}
-                aria-pressed={tab === "progress"}
-                className={`h-8 rounded-lg px-3 text-xs font-medium transition-colors ${
-                  tab === "progress"
-                    ? "bg-primary text-primary-foreground shadow-sm"
-                    : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-                }`}
-              >
-                In progress
-                {!isLoading && <span className="ml-1.5">{progressCount}</span>}
-              </button>
-            </div>
-          }
         />
 
-        {tab === "earned" && latestEarned && (
-          <section className="overflow-hidden rounded-xl border border-border/70 bg-card/80 p-5 shadow-sm backdrop-blur-sm sm:p-6">
-            <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
-              <AchievementBadge
-                achievement={latestEarned}
-                accentIndex={0}
-                size="large"
-              />
-
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-muted-foreground">
-                    Latest distinction
-                  </p>
-
-                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
-                    <Check className="h-3 w-3" />
-                    Earned
-                  </span>
-                </div>
-
-                <h2 className="mt-2 text-xl font-semibold tracking-tight sm:text-2xl">
-                  {latestEarned.title}
-                </h2>
-
-                <p className="mt-1.5 max-w-2xl text-xs leading-5 text-muted-foreground sm:text-sm">
-                  {latestEarned.description}
+        <div className="grid gap-3 md:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+          <StoneAtlas />
+          <div className="grid min-w-0 content-center gap-3">
+            {collection.data ? (
+              <>
+                <CollectionTally tally={tally} />
+                <TrophyChronicle months={months} retry={retryMoments} />
+              </>
+            ) : collection.isError ? (
+              <div
+                role="alert"
+                className="rounded-3xl border border-border/70 bg-card p-6 text-center"
+              >
+                <p className="text-sm font-semibold">
+                  Achievements unavailable
                 </p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="mt-3 rounded-2xl"
+                  disabled={collection.isFetching}
+                  onClick={() => void collection.refetch()}
+                >
+                  Retry
+                </Button>
+              </div>
+            ) : (
+              <div
+                role="status"
+                aria-label="Loading achievements"
+                className="grid gap-3"
+              >
+                <Skeleton className="h-31 rounded-3xl" />
+                <Skeleton className="h-39 rounded-3xl" />
+              </div>
+            )}
+          </div>
+        </div>
 
-                {latestEarned.unlocked_at && (
-                  <div className="mt-3 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                    <Check className="h-3.5 w-3.5 text-emerald-500" />
-                    Earned{" "}
-                    {new Date(latestEarned.unlocked_at).toLocaleDateString(
-                      undefined,
-                      {
-                        month: "long",
-                        day: "numeric",
-                        year: "numeric",
-                      },
-                    )}
-                  </div>
+        {collection.data && (
+          <section
+            aria-labelledby="trophy-trail"
+            className="relative isolate overflow-hidden rounded-3xl border border-violet-500/25 bg-card/80 p-3 shadow-sm sm:p-5"
+          >
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 -z-10 bg-[linear-gradient(165deg,color-mix(in_oklab,var(--color-violet-500)_11%,transparent),transparent_45%),radial-gradient(circle,currentColor_1px,transparent_1.4px)] bg-size-[100%_100%,18px_18px] opacity-50 mask-[linear-gradient(black,transparent_22rem)] dark:opacity-25"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <h2
+                id="trophy-trail"
+                className="flex items-center gap-2 text-base font-bold tracking-tight sm:text-lg"
+              >
+                <span className="grid size-9 place-items-center rounded-2xl border border-violet-500/25 bg-violet-500/10">
+                  <Trophy
+                    aria-hidden="true"
+                    className="size-4 text-violet-700 dark:text-violet-300"
+                  />
+                </span>
+                Trophy trail
+              </h2>
+              <TrophyTrailControls
+                status={status}
+                setStatus={setStatus}
+                range={range}
+                setRange={setRange}
+                sort={sort}
+                setSort={setSort}
+                bounds={bounds}
+                today={end}
+                canSortByMoments={filteredTally.moments !== null}
+              />
+            </div>
+
+            <div className="mt-3 flex min-h-8 flex-wrap items-center justify-between gap-2 border-t border-violet-500/20 pt-2">
+              <div aria-live="polite">
+                {loadingLocks ? (
+                  <Skeleton
+                    role="status"
+                    aria-label="Loading locked trophies"
+                    className="h-4 w-34 rounded-full"
+                  />
+                ) : (
+                  <CollectionTally
+                    tally={filteredTally}
+                    compact
+                    locked={locked}
+                  />
                 )}
               </div>
-
-              <div className="hidden shrink-0 sm:block">
-                <Award className="h-7 w-7 text-amber-500/60" />
-              </div>
-            </div>
-          </section>
-        )}
-
-        {!isLoading && !error && achievements && achievements.length > 0 && (
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-            <SummaryCard
-              icon={Award}
-              label="Earned"
-              value={earnedCount}
-              iconClass="text-amber-500"
-              iconBgClass="bg-amber-500/10"
-            />
-            <SummaryCard
-              icon={Target}
-              label="Within reach"
-              value={progressCount}
-              iconClass="text-violet-500"
-              iconBgClass="bg-violet-500/10"
-            />
-            <SummaryCard
-              icon={Flame}
-              label="Total available"
-              value={totalCount}
-              iconClass="text-orange-500"
-              iconBgClass="bg-orange-500/10"
-            />
-          </div>
-        )}
-
-        {isLoading ? (
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {[1, 2, 3, 4, 5, 6].map((k) => (
-              <Skeleton key={k} className="h-40 rounded-xl" />
-            ))}
-          </div>
-        ) : error ? (
-          <div className="rounded-xl border border-border/70 bg-card/80 p-8 text-center shadow-sm backdrop-blur-sm">
-            <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-muted text-muted-foreground">
-              <Award className="h-5 w-5" />
-            </div>
-            <p className="mt-3 text-sm font-medium">
-              Unable to load achievements
-            </p>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Please try again.
-            </p>
-          </div>
-        ) : items.length > 0 ? (
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {items.map((a, index) => (
-              <AchievementCard
-                key={a.key}
-                achievement={a}
-                accentIndex={index}
-                onClick={() => setSelected(a)}
-              />
-            ))}
-          </div>
-        ) : (
-          <div className="rounded-xl border border-border/70 bg-card/80 p-8 text-center shadow-sm backdrop-blur-sm">
-            <div
-              className={`mx-auto flex h-11 w-11 items-center justify-center rounded-xl ${
-                tab === "earned"
-                  ? "bg-amber-500/10 text-amber-500"
-                  : "bg-muted text-primary"
-              }`}
-            >
-              {tab === "earned" ? (
-                <Award className="h-5 w-5" />
-              ) : (
-                <Sparkles className="h-5 w-5" />
+              {failedLocks && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="rounded-2xl"
+                  disabled={lockQueries.some(
+                    (query) => query.isError && query.isFetching,
+                  )}
+                  onClick={() => {
+                    for (const query of lockQueries) {
+                      if (query.isError) void query.refetch();
+                    }
+                  }}
+                >
+                  Retry locked trophies
+                </Button>
               )}
             </div>
 
-            <p className="mt-3 text-sm font-semibold">
-              {tab === "earned"
-                ? "No achievements earned yet"
-                : "All achievements earned!"}
-            </p>
-
-            <p className="mx-auto mt-1.5 max-w-sm text-xs leading-5 text-muted-foreground">
-              {tab === "earned"
-                ? "Keep progressing on your journeys to unlock your first achievement."
-                : "You've unlocked everything currently available. Keep moving forward."}
-            </p>
-          </div>
+            {visible.length > 0 ? (
+              <ol
+                className={cn(trailGrid, "mx-auto mt-3 pb-2")}
+                style={{ maxWidth: `${Math.min(visible.length, 5) * 13}rem` }}
+              >
+                {visible.map(({ award, detail, date, moments }) => {
+                  const query =
+                    award.journey_id === null
+                      ? undefined
+                      : detailsByJourney.get(award.journey_id);
+                  return (
+                    <TrophyStop
+                      key={award.key}
+                      award={award}
+                      detail={detail}
+                      date={date}
+                      moments={moments}
+                      retry={
+                        moments === null && query && !query.isFetching
+                          ? () => void query.refetch()
+                          : undefined
+                      }
+                    />
+                  );
+                })}
+              </ol>
+            ) : loadingLocks ? (
+              <Skeleton className="mt-3 h-38 rounded-2xl" />
+            ) : (
+              !failedLocks && (
+                <div className="mt-3 grid min-h-32 place-items-center rounded-2xl border border-dashed border-violet-500/25 bg-background/45 px-4 py-5 text-center">
+                  <div>
+                    {locked ? (
+                      <LockKeyhole
+                        aria-hidden="true"
+                        className="mx-auto mb-2 size-4 text-muted-foreground"
+                      />
+                    ) : (
+                      <Trophy
+                        aria-hidden="true"
+                        className="mx-auto mb-2 size-4 text-violet-700 dark:text-violet-300"
+                      />
+                    )}
+                    <p className="text-sm font-semibold">
+                      {locked
+                        ? "No locked trophies"
+                        : "No trophies in this stretch"}
+                    </p>
+                    {!locked && earned.length === 0 && (
+                      <Button variant="link" size="sm" asChild>
+                        <Link to="/stride/journeys">Explore journeys</Link>
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              )
+            )}
+          </section>
         )}
       </div>
-
-      <Dialog
-        open={Boolean(selected)}
-        onOpenChange={(v) => !v && setSelected(null)}
-      >
-        <DialogContent className="rounded-xl border-border/70 bg-card p-5 shadow-lg sm:max-w-sm">
-          <DialogHeader className="items-center text-center">
-            {selected && (
-              <AchievementBadge
-                achievement={selected}
-                accentIndex={
-                  achievements?.findIndex((a) => a.key === selected.key) ?? 0
-                }
-                size="dialog"
-              />
-            )}
-
-            <DialogTitle className="pt-2 text-center text-xl tracking-tight">
-              {selected?.title}
-            </DialogTitle>
-
-            <DialogDescription className="text-center text-xs leading-5">
-              {selected?.description}
-            </DialogDescription>
-          </DialogHeader>
-
-          <div
-            className={`flex items-center justify-center gap-2 rounded-xl border p-3 text-xs ${
-              selected?.is_unlocked
-                ? "border-emerald-500/20 bg-emerald-500/5 text-emerald-600 dark:text-emerald-400"
-                : "border-border/60 bg-secondary/30 text-muted-foreground"
-            }`}
-          >
-            {selected?.is_unlocked ? (
-              <>
-                <Check className="h-3.5 w-3.5 text-emerald-500" />
-                {selected.unlocked_at
-                  ? `Earned ${new Date(selected.unlocked_at).toLocaleDateString(
-                      undefined,
-                      {
-                        month: "long",
-                        day: "numeric",
-                        year: "numeric",
-                      },
-                    )}`
-                  : "Achievement earned"}
-              </>
-            ) : (
-              <>
-                <Lock className="h-3.5 w-3.5 text-muted-foreground" />
-                Not yet earned — keep going.
-              </>
-            )}
-          </div>
-
-          {selected?.journey_name && (
-            <div className="flex items-center justify-center gap-1.5 text-[11px] text-muted-foreground">
-              <Target className="h-3 w-3 text-primary" />
-              Journey: {selected.journey_name}
-            </div>
-          )}
-        </DialogContent>
-      </Dialog>
     </AppShell>
   );
 }
 
-function AchievementCard({
-  achievement,
-  accentIndex,
-  onClick,
-}: {
-  achievement: AchievementResponse;
-  accentIndex: number;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="group rounded-xl border border-border/70 bg-card/80 p-5 text-center shadow-sm backdrop-blur-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-border hover:bg-card hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-    >
-      <div className="relative flex justify-center">
-        <AchievementBadge
-          achievement={achievement}
-          accentIndex={accentIndex}
-          size="small"
-        />
-
-        {achievement.is_unlocked && achievement.unlocked_at && (
-          <div className="absolute right-0 top-0 rounded-lg bg-emerald-500/10 px-2 py-1 text-[10px] font-medium text-emerald-500">
-            {new Date(achievement.unlocked_at).toLocaleDateString(undefined, {
-              month: "short",
-              day: "numeric",
-            })}
-          </div>
-        )}
-      </div>
-
-      <h2 className="mt-4 line-clamp-1 text-sm font-semibold tracking-tight">
-        {achievement.title}
-      </h2>
-
-      <p className="mt-1.5 line-clamp-2 min-h-9 text-xs leading-4.5 text-muted-foreground">
-        {achievement.description}
-      </p>
-
-      <div className="mt-3 flex min-h-4 items-center justify-center gap-2">
-        {achievement.journey_name ? (
-          <p className="flex min-w-0 items-center gap-1.5 truncate text-[10px] font-medium text-muted-foreground">
-            <Target className="h-3 w-3 shrink-0 text-primary" />
-            <span className="truncate">{achievement.journey_name}</span>
-          </p>
-        ) : null}
-      </div>
-    </button>
-  );
+function summarize(entries: TrophyEntry[]): TrophyTally {
+  const stones = new Map<StoneId, number>();
+  let moments: number | null = 0;
+  for (const { award, moments: reward } of entries) {
+    stones.set(award.stone, (stones.get(award.stone) ?? 0) + 1);
+    moments = moments === null || reward === null ? null : moments + reward;
+  }
+  return { count: entries.length, moments, stones };
 }
 
-function AchievementBadge({
-  achievement,
-  accentIndex,
-  size,
+function TrophyStop({
+  award,
+  detail,
+  date,
+  moments,
+  retry,
 }: {
-  achievement: AchievementResponse;
-  accentIndex: number;
-  size: "small" | "large" | "dialog";
-}) {
-  const Icon = achievementIcons[achievement.key] ?? Sparkles;
-
-  return (
-    <FacetedStone
-      stone={getStoneByIndex(accentIndex)}
-      icon={Icon}
-      size={size === "dialog" ? "medium" : size}
-      active={achievement.is_unlocked}
-    />
-  );
-}
-
-function SummaryCard({
-  icon: Icon,
-  label,
-  value,
-  iconClass,
-  iconBgClass,
-}: {
-  icon: typeof Award;
-  label: string;
-  value: number;
-  iconClass: string;
-  iconBgClass: string;
+  award: AchievementResponse;
+  detail: AchievementDetailResponse | undefined;
+  date: Date | undefined;
+  moments: number | null;
+  retry?: (() => void) | undefined;
 }) {
   return (
-    <div className="flex items-center gap-3 rounded-xl border border-border/70 bg-card/80 p-3.5 shadow-sm backdrop-blur-sm">
+    <li className="relative flex min-w-0 flex-col items-center">
       <div
-        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${iconBgClass}`}
-      >
-        <Icon className={`h-4 w-4 ${iconClass}`} />
-      </div>
-
-      <div className="min-w-0">
-        <p className="text-lg font-semibold leading-none tracking-tight">
-          {value}
-        </p>
-        <p className="mt-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-          {label}
-        </p>
-      </div>
-    </div>
+        aria-hidden="true"
+        className="absolute top-2 -inset-x-2.5 border-t border-dashed border-violet-500/40"
+      />
+      <span
+        aria-hidden="true"
+        className={cn(
+          "relative mt-1 size-2.5 rotate-45 rounded-[2px] border bg-card ring-4 ring-card",
+          award.is_unlocked
+            ? cn(
+                "bg-linear-to-br",
+                STONES[award.stone].theme.gradient,
+                STONES[award.stone].theme.border,
+              )
+            : "border-violet-500/35",
+        )}
+      />
+      {date && award.unlocked_at ? (
+        <time
+          dateTime={award.unlocked_at}
+          className="mt-1.5 mb-2 text-[10px] font-semibold tabular-nums text-muted-foreground"
+        >
+          {format(date, "MMM d, yyyy")}
+        </time>
+      ) : (
+        <span aria-hidden="true" className="h-6" />
+      )}
+      <AchievementCard
+        title={award.title}
+        description={detail?.description || award.description}
+        stone={award.stone}
+        icon={resolveAchievementEmblem(award, detail)}
+        earned={award.is_unlocked}
+        earnedAt={date ? award.unlocked_at : undefined}
+        moments={award.is_unlocked ? moments : 0}
+        onRetryMoments={retry}
+        journey={
+          award.journey_id !== null && award.journey_name ? (
+            <Link
+              to="/stride/journeys/$journeyId"
+              params={{ journeyId: String(award.journey_id) }}
+            >
+              {award.journey_name}
+            </Link>
+          ) : (
+            award.journey_name
+          )
+        }
+      />
+    </li>
   );
 }

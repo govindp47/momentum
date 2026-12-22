@@ -163,7 +163,7 @@ class TestDatabase:
                 )
                 """
             )
-            for migration in MIGRATIONS[:-1]:
+            for migration in MIGRATIONS[:6]:
                 for statement in migration.statements:
                     connection.execute(statement)
                 connection.execute(
@@ -222,6 +222,92 @@ class TestDatabase:
             assert tuple(task) == ("Preserved task", "Keep me", "habits_discipline")
             assert entry["completed"] == 1
             assert versions == [migration.version for migration in MIGRATIONS]
+        finally:
+            database.close()
+
+    def test_connect_upgrades_archived_journeys_with_restore_fallback(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        """The archive-state migration preserves legacy journeys with a safe fallback."""
+        db_path = tmp_path / "momentum-v7.db"
+        connection = sqlite3.connect(db_path)
+
+        try:
+            connection.execute(
+                """
+                CREATE TABLE schema_migrations (
+                    version     INTEGER PRIMARY KEY,
+                    description TEXT NOT NULL,
+                    applied_at  TEXT NOT NULL
+                )
+                """
+            )
+            for migration in MIGRATIONS[:7]:
+                for statement in migration.statements:
+                    connection.execute(statement)
+                connection.execute(
+                    """
+                    INSERT INTO schema_migrations (version, description, applied_at)
+                    VALUES (?, ?, ?)
+                    """,
+                    (migration.version, migration.description, "2026-10-01T00:00:00+00:00"),
+                )
+
+            connection.execute(
+                """
+                INSERT INTO journeys (
+                    name,
+                    tracking_method,
+                    target_value,
+                    status,
+                    start_date,
+                    created_at,
+                    updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "Legacy archive",
+                    "count",
+                    10,
+                    "archived",
+                    "2026-01-01",
+                    "2026-01-01T00:00:00",
+                    "2026-01-01T00:00:00",
+                ),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        database = Database(db_path)
+        database.connect()
+
+        try:
+            journey = database.conn.execute(
+                """
+                SELECT
+                    status,
+                    archived_from_status,
+                    category,
+                    quick_add_values,
+                    chapter_mode,
+                    chapter_blueprint
+                FROM journeys
+                WHERE name = ?
+                """,
+                ("Legacy archive",),
+            ).fetchone()
+
+            assert tuple(journey) == (
+                "archived",
+                "active",
+                "creative_projects",
+                "[]",
+                "repeating",
+                "Progress",
+            )
         finally:
             database.close()
 
@@ -324,17 +410,11 @@ class TestDatabase:
                 )
                 """
             )
-            connection.execute(
-                """
-                CREATE TABLE tasks (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    name TEXT NOT NULL COLLATE NOCASE,
-                    cutoff_message TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    archived_at TEXT
-                )
-                """
-            )
+            # Use the real v4 schema, with only the historical nullable owner fields.
+            for migration in MIGRATIONS[:4]:
+                for statement in migration.statements:
+                    if "CREATE TABLE auth_users" not in statement:
+                        connection.execute(statement)
             connection.execute(
                 """
                 CREATE TABLE auth_users (

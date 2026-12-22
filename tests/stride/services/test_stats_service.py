@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
+from momentum.app.context import AppContext
+from momentum.config import AppConfig
 from momentum.storage.database import Database
 from momentum.stride.domain.enums import TrackingMethod
 from momentum.stride.domain.models import Journey
@@ -16,13 +18,7 @@ from momentum.stride.services.stats_service import DateRange, StatsService
 
 
 def _progress_service(db: Database) -> ProgressService:
-    """Create a ProgressService using the application database."""
-    return ProgressService(
-        JourneyRepository(db.conn),
-        MilestoneRepository(db.conn),
-        ProgressRepository(db.conn),
-        db.transaction,
-    )
+    return AppContext(AppConfig(db.db_path.parent, db.db_path), db).stride_progress_service
 
 
 def _stats_service(db: Database) -> StatsService:
@@ -35,12 +31,7 @@ def _stats_service(db: Database) -> StatsService:
 
 
 def _journey_service(db: Database) -> JourneyService:
-    """Create a JourneyService using the application database."""
-    return JourneyService(
-        JourneyRepository(db.conn),
-        MilestoneRepository(db.conn),
-        db.transaction,
-    )
+    return AppContext(AppConfig(db.db_path.parent, db.db_path), db).stride_journey_service
 
 
 class TestProgressCalculation:
@@ -252,6 +243,40 @@ class TestStreaks:
 
 
 class TestPace:
+    def test_streak_and_pace_skip_paused_dates(self, db: Database) -> None:
+        now = datetime(2024, 1, 1, 8, tzinfo=UTC)
+        context = AppContext(AppConfig(db.db_path.parent, db.db_path), db, stride_clock=lambda: now)
+        journeys = context.stride_journey_service
+        stats = context.stride_stats_service
+        progress = context.stride_progress_service
+        journey = journeys.create_journey(
+            name="Paused Distance",
+            tracking_method=TrackingMethod.QUANTITY,
+            target_value=60,
+            unit="km",
+            target_date=date(2024, 1, 31),
+        )
+        assert stats.get_pace(journey, stats.get_progress(journey)).days_elapsed == 0
+        journey = journeys.start(journey.id)
+        progress.log_progress(journey.id, value=10)
+        now = datetime(2024, 1, 2, 12, tzinfo=UTC)
+        progress.log_progress(journey.id, value=10)
+        now = datetime(2024, 1, 2, 18, tzinfo=UTC)
+        journey = journeys.pause(journey.id)
+        now = datetime(2024, 1, 20, 8, tzinfo=UTC)
+        assert stats.get_streak(journey).current_streak == 2
+        pace = stats.get_pace(journey, stats.get_progress(journey))
+        assert pace.days_elapsed == 2
+        assert pace.actual_daily_rate == 10
+        journey = journeys.resume(journey.id)
+        progress.log_progress(journey.id, value=10)
+        streak = stats.get_streak(journey)
+        assert streak.current_streak == streak.longest_streak == 3
+        assert streak.last_active_date == now.date()
+        pace = stats.get_pace(journey, stats.get_progress(journey))
+        assert pace.days_elapsed == 3
+        assert pace.projected_completion_date == date(2024, 1, 23)
+
     def test_pace_calculated(
         self,
         running_journey: Journey,
@@ -294,6 +319,7 @@ class TestPace:
             start_date=today,
             target_date=today + timedelta(days=100),
         )
+        journey = journey_service.start(journey.id)
 
         progress_service.log_progress(
             journey.id,
@@ -328,6 +354,7 @@ class TestPace:
             start_date=today - timedelta(days=10),
             target_date=today,
         )
+        journey = journey_service.start(journey.id)
 
         progress_service.log_progress(
             journey.id,

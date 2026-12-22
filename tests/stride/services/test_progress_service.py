@@ -6,6 +6,8 @@ from datetime import date, datetime
 
 import pytest
 
+from momentum.app.context import AppContext
+from momentum.config import AppConfig
 from momentum.storage.database import Database
 from momentum.stride.domain.enums import EventType, JourneyStatus, MilestoneStatus
 from momentum.stride.domain.errors import (
@@ -27,26 +29,11 @@ from momentum.stride.services.progress_service import ProgressService
 
 
 def _progress_service(db: Database) -> ProgressService:
-    """Create a ProgressService using the application database abstraction."""
-    connection = db.conn
-
-    return ProgressService(
-        JourneyRepository(connection),
-        MilestoneRepository(connection),
-        ProgressRepository(connection),
-        db.transaction,
-    )
+    return AppContext(AppConfig(db.db_path.parent, db.db_path), db).stride_progress_service
 
 
 def _journey_service(db: Database) -> JourneyService:
-    """Create a JourneyService using the application database abstraction."""
-    connection = db.conn
-
-    return JourneyService(
-        JourneyRepository(connection),
-        MilestoneRepository(connection),
-        db.transaction,
-    )
+    return AppContext(AppConfig(db.db_path.parent, db.db_path), db).stride_journey_service
 
 
 class TestCountJourney:
@@ -107,10 +94,9 @@ class TestCountJourney:
         gym_journey: Journey,
         db: Database,
     ) -> None:
-        journey_service = _journey_service(db)
-        journey_service.complete(gym_journey.name)
-
         service = _progress_service(db)
+        _journey_service(db).edit_journey(gym_journey.id, target_value=1)
+        service.log_progress(gym_journey.id)
 
         with pytest.raises(JourneyCompleted):
             service.log_progress(gym_journey.id)

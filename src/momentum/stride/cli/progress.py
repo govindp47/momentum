@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Annotated
+from uuid import UUID
 
 import typer
 
@@ -77,6 +78,10 @@ def log_progress(
         str | None,
         typer.Option("--note", "-n"),
     ] = None,
+    operation_id: Annotated[
+        UUID | None,
+        typer.Option("--operation-id", help="Reuse this UUID to retry one progress log."),
+    ] = None,
 ) -> None:
     """Log a progress event."""
     try:
@@ -110,17 +115,15 @@ def log_progress(
                 ) from exc
 
         with app_context(get_config()) as context:
-            current = context.stride_journey_service.get_journey(
-                journey_reference(journey),
-            )
-
             event = context.stride_progress_service.log_progress(
-                journey,
+                journey_reference(journey),
                 value=value,
                 duration_seconds=duration_seconds,
                 occurred_at=occurred_at,
                 note=note,
+                operation_id=operation_id,
             )
+            current = context.stride_journey_service.get_journey(event.journey_id)
 
         if current.tracking_method == TrackingMethod.DURATION:
             detail = format_duration(event.duration_seconds or 0)

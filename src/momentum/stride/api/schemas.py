@@ -3,11 +3,20 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from math import isfinite
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from momentum.stride.domain.achievement_evaluation import ThresholdCriterion
+from momentum.stride.domain.catalog_criteria import Criteria
 from momentum.stride.domain.enums import (
+    AchievementCondition,
+    AchievementStone,
+    CountChapterMode,
     EventType,
+    JourneyCategory,
     JourneyStatus,
     MilestoneStatus,
     TrackingMethod,
@@ -23,10 +32,49 @@ from momentum.stride.domain.models import (
     ProgressSummary,
     StreakInfo,
 )
+from momentum.stride.services.achievement_service import JourneyAchievementDetails
 
 # ---------------------------------------------------------------------------
 # Journeys
 # ---------------------------------------------------------------------------
+
+
+class AchievementCreateRequest(BaseModel):
+    """Legacy absolute condition and threshold."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def exclude_catalog_criteria(cls, value: object) -> object:
+        if isinstance(value, dict) and "criteria" in value:
+            raise ValueError("Send criteria or condition and threshold, exclusively.")
+        return value
+
+    title: str = Field(min_length=1, max_length=100)
+    description: str = Field(default="", max_length=500)
+    condition: AchievementCondition
+    threshold: float = Field(gt=0, allow_inf_nan=False)
+    stone: AchievementStone
+
+
+class CatalogAchievementCreateRequest(BaseModel):
+    """The exact picker criterion, with strict numeric inputs and no ignored fields."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+    title: str = Field(min_length=1, max_length=100)
+    description: str = Field(default="", max_length=500)
+    stone: AchievementStone = Field(strict=False)
+    criteria: Annotated[Criteria, Field(discriminator="kind")]
+
+    @field_validator("criteria", mode="before")
+    @classmethod
+    def reject_nonfinite_parameters(cls, value: object) -> object:
+        # A JSON number can overflow to infinity. Echoing that value in FastAPI's
+        # default validation response would itself fail JSON serialization.
+        if isinstance(value, dict) and any(
+            isinstance(param, float) and not isfinite(param) for param in value.values()
+        ):
+            raise HTTPException(status_code=422, detail="Criterion values must be finite numbers.")
+        return value
 
 
 class JourneyCreateRequest(BaseModel):
@@ -34,12 +82,40 @@ class JourneyCreateRequest(BaseModel):
 
     name: str = Field(min_length=1, max_length=200)
     description: str = Field(default="", max_length=2000)
-    tracking_method: TrackingMethod
-    target_value: float = Field(gt=0)
+    category: JourneyCategory
+    tracking_method: Literal[TrackingMethod.COUNT, TrackingMethod.QUANTITY]
+    target_value: float = Field(gt=0, allow_inf_nan=False)
     unit: str | None = Field(default=None, max_length=100)
     start_date: date | None = None
     target_date: date | None = None
-    milestone_names: list[str] | None = None
+    quick_add_values: list[float] | None = Field(default=None, max_length=6)
+    chapter_mode: CountChapterMode | None = None
+    chapter_names: list[str] | None = Field(default=None, max_length=1000)
+    chapter_blueprint: str | None = Field(default=None, max_length=200)
+    achievements: list[AchievementCreateRequest | CatalogAchievementCreateRequest] | None = None
+
+    @model_validator(mode="after")
+    def validate_creation_shape(self) -> JourneyCreateRequest:
+        if not self.unit or not self.unit.strip():
+            raise ValueError("unit is required for every journey")
+
+        if self.tracking_method == TrackingMethod.COUNT:
+            if self.target_value != int(self.target_value):
+                raise ValueError("count target must be a whole number")
+            if self.quick_add_values:
+                raise ValueError("quick_add_values are only valid for quantity journeys")
+            if self.chapter_mode == CountChapterMode.INDIVIDUAL:
+                if len(self.chapter_names or []) != int(self.target_value):
+                    raise ValueError("individual chapters require one name per target count")
+            elif self.chapter_mode == CountChapterMode.REPEATING:
+                if not self.chapter_blueprint or not self.chapter_blueprint.strip():
+                    raise ValueError("repeating chapters require a chapter_blueprint")
+            else:
+                raise ValueError("count journeys require a chapter_mode")
+        elif self.chapter_mode is not None or self.chapter_names or self.chapter_blueprint:
+            raise ValueError("chapters are only valid for count journeys")
+
+        return self
 
 
 class JourneyUpdateRequest(BaseModel):
@@ -52,6 +128,12 @@ class JourneyUpdateRequest(BaseModel):
     clear_unit: bool = False
     target_date: date | None = None
     clear_target_date: bool = False
+    category: JourneyCategory | None = None
+    start_date: date | None = None
+    quick_add_values: list[float] | None = Field(default=None, max_length=6)
+    chapter_blueprint: str | None = Field(default=None, max_length=200)
+    chapter_titles: dict[int, str] | None = Field(default=None, max_length=1000)
+    confirm_history_impact: bool | None = None
 
 
 class JourneyResponse(BaseModel):
@@ -61,12 +143,15 @@ class JourneyResponse(BaseModel):
 
     id: int
     name: str
+    run_number: int | None
     description: str
+    category: JourneyCategory
     tracking_method: TrackingMethod
     target_value: float
     unit: str | None
     status: JourneyStatus
     start_date: date
+    started_at: datetime | None
     target_date: date | None
     created_at: datetime
     updated_at: datetime
@@ -79,6 +164,9 @@ class JourneyResponse(BaseModel):
     is_quantity_based: bool
     is_duration_based: bool
     accepts_progress: bool
+    quick_add_values: list[float]
+    chapter_mode: CountChapterMode | None
+    chapter_blueprint: str | None
 
 
 # ---------------------------------------------------------------------------
@@ -138,6 +226,7 @@ class ProgressCreateRequest(BaseModel):
     duration_seconds: int | None = Field(default=None, gt=0)
     occurred_at: datetime | None = None
     note: str | None = Field(default=None, max_length=2000)
+    milestone_id: int | None = Field(default=None, gt=0)
 
 
 class MilestoneCompletionRequest(BaseModel):
@@ -157,6 +246,12 @@ class ProgressUpdateRequest(BaseModel):
     occurred_at: datetime | None = None
     note: str | None = Field(default=None, max_length=2000)
     clear_note: bool = False
+
+
+class RewindProgressRequest(BaseModel):
+    """Remove exactly the checkpoint and later records shown for confirmation."""
+
+    event_ids: list[Annotated[int, Field(gt=0)]] = Field(min_length=1, max_length=100_000)
 
 
 class ProgressEventResponse(BaseModel):
@@ -284,6 +379,9 @@ class AchievementResponse(BaseModel):
     journey_name: str | None
     unlocked_at: datetime | None
     is_unlocked: bool
+    stone: AchievementStone
+    condition: AchievementCondition | None
+    threshold: float | None
 
 
 # ---------------------------------------------------------------------------
@@ -307,12 +405,15 @@ def journey_response(journey: Journey) -> JourneyResponse:
     return JourneyResponse(
         id=journey.id,
         name=journey.name,
+        run_number=journey.run_number,
         description=journey.description,
+        category=journey.category,
         tracking_method=journey.tracking_method,
         target_value=journey.target_value,
         unit=journey.unit,
         status=journey.status,
         start_date=journey.start_date,
+        started_at=journey.started_at,
         target_date=journey.target_date,
         created_at=journey.created_at,
         updated_at=journey.updated_at,
@@ -325,6 +426,9 @@ def journey_response(journey: Journey) -> JourneyResponse:
         is_quantity_based=journey.is_quantity_based,
         is_duration_based=journey.is_duration_based,
         accepts_progress=journey.accepts_progress,
+        quick_add_values=list(journey.quick_add_values),
+        chapter_mode=journey.chapter_mode,
+        chapter_blueprint=journey.chapter_blueprint,
     )
 
 
@@ -429,4 +533,121 @@ def achievement_response(
         journey_name=achievement.journey_name,
         unlocked_at=achievement.unlocked_at,
         is_unlocked=achievement.is_unlocked,
+        stone=achievement.stone,
+        condition=achievement.condition,
+        threshold=achievement.threshold,
+    )
+
+
+class LegacyCriterionResponse(BaseModel):
+    version: Literal[1] = 1
+    kind: AchievementCondition
+    threshold: float
+
+
+class CatalogCriterionResponse(BaseModel):
+    version: Literal[2] = 2
+    criteria: Annotated[Criteria, Field(discriminator="kind")]
+    chapter_ids: list[int]
+
+
+class AchievementProgressResponse(BaseModel):
+    value: float
+    target: float
+
+
+class WeeklyActivityProgressResponse(BaseModel):
+    week_start: date
+    value: int
+    target: int
+
+
+class WeeklyRhythmProgressResponse(AchievementProgressResponse):
+    weekly_activity: WeeklyActivityProgressResponse
+
+
+class AchievementDetailResponse(BaseModel):
+    id: int
+    key: str
+    title: str
+    description: str
+    stone: AchievementStone
+    position: int
+    created_at: datetime
+    criterion: LegacyCriterionResponse | CatalogCriterionResponse
+    progress: WeeklyRhythmProgressResponse | AchievementProgressResponse
+    completed_at: datetime | None
+    completion_event_id: int | None
+    historical_completed_at: datetime | None
+    moment_transaction_id: int | None
+    moments_earned: int
+
+
+class BoostResponse(BaseModel):
+    policy_version: int
+    boost_bps: int
+    current_value: float
+    target_value: float
+    achievement_moments: int
+
+
+class JourneyAchievementDetailsResponse(BaseModel):
+    journey_id: int
+    boost: BoostResponse
+    achievements: list[AchievementDetailResponse]
+
+
+def achievement_details_response(
+    details: JourneyAchievementDetails,
+) -> JourneyAchievementDetailsResponse:
+    progress = details.progress
+    achievements = []
+    for item in details.achievements:
+        d = item.definition
+        criterion = d.criterion
+        weekly = d.progress.weekly_activity
+        achievements.append(
+            AchievementDetailResponse(
+                id=d.id,
+                key=f"custom:{d.id}",
+                title=d.title,
+                description=d.description,
+                stone=d.stone,
+                position=d.position,
+                created_at=d.created_at,
+                criterion=(
+                    LegacyCriterionResponse(kind=criterion.kind, threshold=criterion.threshold)
+                    if isinstance(criterion, ThresholdCriterion)
+                    else CatalogCriterionResponse(
+                        criteria=criterion.criteria, chapter_ids=list(criterion.chapter_ids)
+                    )
+                ),
+                progress=(
+                    WeeklyRhythmProgressResponse(
+                        value=d.progress.value,
+                        target=item.required,
+                        weekly_activity=WeeklyActivityProgressResponse(
+                            week_start=weekly.week_start, value=weekly.value, target=weekly.target
+                        ),
+                    )
+                    if weekly is not None
+                    else AchievementProgressResponse(value=d.progress.value, target=item.required)
+                ),
+                completed_at=d.progress.completed_at,
+                completion_event_id=d.progress.event_id,
+                historical_completed_at=d.historical_completed_at,
+                moment_transaction_id=d.moment_transaction_id,
+                moments_earned=item.moments_earned,
+            )
+        )
+    return JourneyAchievementDetailsResponse(
+        journey_id=progress.journey.id,
+        boost=BoostResponse(
+            policy_version=progress.journey.boost_policy_version,
+            boost_bps=details.boost_bps,
+            current_value=progress.current_value,
+            target_value=progress.target_value,
+            achievement_moments=details.achievement_moments,
+        ),
+        achievements=achievements,
     )

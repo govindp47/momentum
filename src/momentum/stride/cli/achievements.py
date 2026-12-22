@@ -46,7 +46,7 @@ def show_achievements(
             )
 
         render_achievements(
-            achievements,
+            [achievement for achievement in achievements if achievement.is_unlocked],
             console=console,
         )
 

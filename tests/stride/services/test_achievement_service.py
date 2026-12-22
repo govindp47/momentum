@@ -5,8 +5,8 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 
 from momentum.app.context import AppContext
-from momentum.stride.domain.enums import TrackingMethod
-from momentum.stride.domain.models import Journey
+from momentum.stride.domain.enums import AchievementCondition, AchievementStone, TrackingMethod
+from momentum.stride.domain.models import AchievementDraft, Journey
 from momentum.stride.services.achievement_service import AchievementService
 
 
@@ -16,6 +16,53 @@ def _achievement_service(context: AppContext) -> AchievementService:
 
 
 class TestAchievements:
+    def test_custom_streak_and_single_log_achievements(
+        self,
+        context: AppContext,
+    ) -> None:
+        journey = context.stride_journey_service.create_journey(
+            name="Custom rewards",
+            tracking_method=TrackingMethod.QUANTITY,
+            target_value=100,
+            unit="km",
+            achievements=[
+                AchievementDraft(
+                    title="Two-day rhythm",
+                    description="",
+                    condition=AchievementCondition.STREAK_DAYS,
+                    threshold=2,
+                    stone=AchievementStone.EMBERWAKE,
+                ),
+                AchievementDraft(
+                    title="Five at once",
+                    description="",
+                    condition=AchievementCondition.SINGLE_LOG,
+                    threshold=5,
+                    stone=AchievementStone.CRUCIBLE,
+                ),
+            ],
+        )
+        journey = context.stride_journey_service.start(journey.id)
+        today = date.today()
+        for day, value in ((today - timedelta(days=1), 1.0), (today, 5.0)):
+            context.stride_progress_service.log_progress(
+                journey.id,
+                value=value,
+                occurred_at=datetime(day.year, day.month, day.day, 12),
+            )
+
+        achievements = context.stride_achievement_service.get_achievements(journey)
+
+        assert [achievement.title for achievement in achievements] == [
+            "Two-day rhythm",
+            "Five at once",
+        ]
+        assert all(achievement.is_unlocked for achievement in achievements)
+        assert [achievement.stone for achievement in achievements] == [
+            AchievementStone.EMBERWAKE,
+            AchievementStone.CRUCIBLE,
+        ]
+
     def test_no_achievements_with_no_data(
         self,
         context: AppContext,
@@ -83,6 +130,7 @@ class TestAchievements:
             tracking_method=TrackingMethod.COUNT,
             target_value=10,
         )
+        journey = context.stride_journey_service.start(journey.id)
 
         for _ in range(5):
             context.stride_progress_service.log_progress(journey.id)
@@ -103,6 +151,7 @@ class TestAchievements:
             tracking_method=TrackingMethod.COUNT,
             target_value=3,
         )
+        journey = context.stride_journey_service.start(journey.id)
 
         for _ in range(3):
             context.stride_progress_service.log_progress(journey.id)
@@ -123,6 +172,7 @@ class TestAchievements:
             tracking_method=TrackingMethod.COUNT,
             target_value=100,
         )
+        journey = context.stride_journey_service.start(journey.id)
 
         today = date.today()
 
@@ -154,6 +204,7 @@ class TestAchievements:
             tracking_method=TrackingMethod.COUNT,
             target_value=10,
         )
+        journey = context.stride_journey_service.start(journey.id)
 
         context.stride_progress_service.log_progress(journey.id)
 
@@ -173,6 +224,7 @@ class TestAchievements:
             tracking_method=TrackingMethod.COUNT,
             target_value=100,
         )
+        journey = context.stride_journey_service.start(journey.id)
 
         for _ in range(10):
             context.stride_progress_service.log_progress(journey.id)

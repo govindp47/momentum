@@ -3,7 +3,7 @@ import type { ComponentProps } from "react";
 import { STONES, type StoneId } from "@/lib/stones";
 import { cn } from "@/lib/utils";
 
-export type StoneSize = "small" | "medium" | "large";
+export type StoneSize = "compact" | "small" | "medium" | "large";
 
 export interface FacetedStoneProps extends Omit<
   ComponentProps<"div">,
@@ -32,18 +32,21 @@ export function FacetedStone({
   const accent = STONES[stone].theme;
 
   const dimensions = {
+    compact: "h-7 w-6",
     small: "h-14 w-12",
     large: "h-24 w-20",
     medium: "h-20 w-16",
   };
 
   const iconSizes = {
+    compact: "size-2.5",
     small: "h-5 w-5",
     large: "h-8 w-8",
     medium: "h-6 w-6",
   };
 
   const innerSizes = {
+    compact: "size-3.5",
     small: "h-6 w-6",
     large: "h-10 w-10",
     medium: "h-8 w-8",

@@ -44,6 +44,8 @@ class TestAchievementCLI:
         )
 
         assert create.exit_code == 0, create.output
+        started = runner.invoke(app, ["stride", "journey", "start", "Run"])
+        assert started.exit_code == 0, started.output
 
         progress = runner.invoke(
             app,

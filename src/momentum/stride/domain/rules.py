@@ -6,9 +6,16 @@ frameworks, or application services.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
+from math import isfinite
 
-from momentum.stride.domain.enums import JourneyStatus, MilestoneStatus, TrackingMethod
+from momentum.stride.domain.enums import (
+    AchievementCondition,
+    CountChapterMode,
+    JourneyStatus,
+    MilestoneStatus,
+    TrackingMethod,
+)
 from momentum.stride.domain.errors import (
     InvalidDuration,
     InvalidLifecycleTransition,
@@ -17,6 +24,7 @@ from momentum.stride.domain.errors import (
     InvalidTarget,
     JourneyArchived,
     JourneyCompleted,
+    JourneyNotStarted,
     JourneyPaused,
     MilestoneNotBelongingToJourney,
     ValidationError,
@@ -27,26 +35,21 @@ from momentum.stride.domain.models import Journey, Milestone
 
 
 _ALLOWED_TRANSITIONS: dict[JourneyStatus, frozenset[JourneyStatus]] = {
+    JourneyStatus.PLANNED: frozenset({JourneyStatus.ACTIVE}),
     JourneyStatus.ACTIVE: frozenset(
         {
             JourneyStatus.PAUSED,
+            JourneyStatus.ARCHIVED,
+        }
+    ),
+    JourneyStatus.PAUSED: frozenset({JourneyStatus.ACTIVE, JourneyStatus.ARCHIVED}),
+    JourneyStatus.COMPLETED: frozenset({JourneyStatus.ARCHIVED}),
+    JourneyStatus.ARCHIVED: frozenset(
+        {
+            JourneyStatus.PAUSED,
             JourneyStatus.COMPLETED,
-            JourneyStatus.ARCHIVED,
         }
     ),
-    JourneyStatus.PAUSED: frozenset(
-        {
-            JourneyStatus.ACTIVE,
-            JourneyStatus.ARCHIVED,
-        }
-    ),
-    JourneyStatus.COMPLETED: frozenset(
-        {
-            JourneyStatus.ACTIVE,
-            JourneyStatus.ARCHIVED,
-        }
-    ),
-    JourneyStatus.ARCHIVED: frozenset(),
 }
 
 
@@ -62,7 +65,15 @@ def validate_lifecycle_transition(
         )
 
 
+def lifecycle_timestamp(stamp: datetime) -> datetime:
+    """Keep the action's local day and offset at progress-event precision."""
+    return (stamp if stamp.utcoffset() is not None else stamp.astimezone()).replace(microsecond=0)
+
+
 # ── Journey validation ────────────────────────────────────────────────────────
+
+
+MAX_JOURNEY_NAME_LENGTH = 200
 
 
 def validate_journey_name(name: str) -> str:
@@ -79,10 +90,10 @@ def validate_journey_name(name: str) -> str:
             "Journey name must not be empty.",
         )
 
-    if len(normalized) > 200:
+    if len(normalized) > MAX_JOURNEY_NAME_LENGTH:
         raise ValidationError(
             "name",
-            "Journey name must be 200 characters or fewer.",
+            f"Journey name must be {MAX_JOURNEY_NAME_LENGTH} characters or fewer.",
         )
 
     return normalized
@@ -107,15 +118,14 @@ def validate_target_value(
 ) -> None:
     """Validate a journey target value.
 
-    For milestone journeys the eventual target is derived from the
-    number of milestones. A supplied target, if used during creation,
-    must therefore represent a whole number.
+    Count and milestone targets represent discrete completions and must
+    therefore be whole numbers.
     """
-    if value <= 0:
+    if not isfinite(value) or value <= 0:
         raise InvalidTarget(f"Target value must be greater than zero; got {value}.")
 
-    if method == TrackingMethod.MILESTONE and value != int(value):
-        raise InvalidTarget("Milestone journey target must be a whole number.")
+    if method in (TrackingMethod.COUNT, TrackingMethod.MILESTONE) and value != int(value):
+        raise InvalidTarget(f"{method.value.capitalize()} journey target must be a whole number.")
 
 
 def validate_journey_dates(
@@ -153,6 +163,152 @@ def validate_unit(
     return normalized or None
 
 
+def validate_quick_add_values(
+    values: tuple[float, ...] | list[float] | None,
+    method: TrackingMethod,
+) -> tuple[float, ...]:
+    """Validate reusable quantity logging amounts."""
+    if not values:
+        return ()
+
+    if method != TrackingMethod.QUANTITY:
+        raise ValidationError(
+            "quick_add_values",
+            "Quick-add values are only available for quantity journeys.",
+        )
+
+    if len(values) > 6:
+        raise ValidationError(
+            "quick_add_values",
+            "A journey can have at most 6 quick-add values.",
+        )
+
+    normalized: list[float] = []
+    for value in values:
+        if not isfinite(value) or value <= 0:
+            raise ValidationError(
+                "quick_add_values",
+                "Every quick-add value must be greater than zero.",
+            )
+        numeric = float(value)
+        if numeric not in normalized:
+            normalized.append(numeric)
+
+    return tuple(normalized)
+
+
+def validate_count_chapters(
+    *,
+    method: TrackingMethod,
+    target_value: float,
+    mode: CountChapterMode | None,
+    chapter_names: list[str] | None,
+    chapter_blueprint: str | None,
+) -> tuple[CountChapterMode | None, list[str], str | None]:
+    """Validate and normalize a count journey's chapter configuration."""
+    if method != TrackingMethod.COUNT:
+        if mode is not None or chapter_names or chapter_blueprint:
+            raise ValidationError(
+                "chapters",
+                "Chapters are only available for count journeys.",
+            )
+        return None, [], None
+
+    resolved_mode = mode
+    if resolved_mode is None:
+        resolved_mode = CountChapterMode.INDIVIDUAL if chapter_names else CountChapterMode.REPEATING
+
+    if resolved_mode == CountChapterMode.INDIVIDUAL:
+        if chapter_blueprint and chapter_blueprint.strip():
+            raise ValidationError(
+                "chapter_blueprint",
+                "Individual chapter journeys cannot also use a repeating title.",
+            )
+
+        normalized = [validate_milestone_name(name) for name in chapter_names or []]
+        expected = int(target_value)
+        if len(normalized) != expected:
+            raise ValidationError(
+                "chapter_names",
+                f"Provide exactly {expected} chapter name(s), one for every count.",
+            )
+        return resolved_mode, normalized, None
+
+    if chapter_names:
+        raise ValidationError(
+            "chapter_names",
+            "Repeating chapter journeys use one blueprint title, not individual names.",
+        )
+
+    normalized_blueprint = (chapter_blueprint or "Progress").strip()
+    if not normalized_blueprint:
+        raise ValidationError(
+            "chapter_blueprint",
+            "A repeating count journey must have a chapter title.",
+        )
+    if len(normalized_blueprint) > 200:
+        raise ValidationError(
+            "chapter_blueprint",
+            "Chapter title must be 200 characters or fewer.",
+        )
+    return resolved_mode, [], normalized_blueprint
+
+
+def validate_achievement_text(title: str, description: str) -> tuple[str, str]:
+    normalized_title = title.strip()
+    normalized_description = description.strip()
+
+    if not normalized_title:
+        raise ValidationError("achievements", "Achievement title must not be empty.")
+    if len(normalized_title) > 100:
+        raise ValidationError(
+            "achievements",
+            "Achievement title must be 100 characters or fewer.",
+        )
+    if len(normalized_description) > 500:
+        raise ValidationError(
+            "achievements",
+            "Achievement description must be 500 characters or fewer.",
+        )
+    return normalized_title, normalized_description
+
+
+def validate_achievement(
+    *,
+    title: str,
+    description: str,
+    condition: AchievementCondition,
+    threshold: float,
+    target_value: float,
+    tracking_method: TrackingMethod,
+) -> tuple[str, str]:
+    """Validate a custom achievement definition and normalize its text."""
+    normalized_title, normalized_description = validate_achievement_text(title, description)
+    if not isfinite(threshold) or threshold <= 0:
+        raise ValidationError("achievements", "Achievement threshold must be positive.")
+    if condition == AchievementCondition.TOTAL_PROGRESS and threshold > target_value:
+        raise ValidationError(
+            "achievements",
+            "A total-progress achievement cannot exceed the journey target.",
+        )
+    if condition == AchievementCondition.STREAK_DAYS and threshold != int(threshold):
+        raise ValidationError(
+            "achievements",
+            "A consistency achievement must use a whole number of days.",
+        )
+    if (
+        condition == AchievementCondition.SINGLE_LOG
+        and tracking_method == TrackingMethod.COUNT
+        and threshold > 1
+    ):
+        raise ValidationError(
+            "achievements",
+            "A count journey's single-log achievement cannot exceed one count.",
+        )
+
+    return normalized_title, normalized_description
+
+
 # ── Progress validation ──────────────────────────────────────────────────────
 
 
@@ -175,7 +331,7 @@ def validate_progress_value(
         return
 
     if method == TrackingMethod.QUANTITY:
-        if value <= 0:
+        if not isfinite(value) or value <= 0:
             raise InvalidProgressValue(f"Quantity value must be greater than zero; got {value}.")
         return
 
@@ -219,11 +375,8 @@ def validate_journey_accepts_progress(journey: Journey) -> None:
     if journey.status == JourneyStatus.PAUSED:
         raise JourneyPaused(journey.name)
 
-    if journey.status != JourneyStatus.ACTIVE:
-        raise InvalidLifecycleTransition(
-            current=journey.status.value,
-            requested=JourneyStatus.ACTIVE.value,
-        )
+    if journey.status == JourneyStatus.PLANNED:
+        raise JourneyNotStarted(journey.name)
 
 
 # ── Milestone validation ──────────────────────────────────────────────────────

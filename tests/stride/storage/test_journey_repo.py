@@ -217,6 +217,38 @@ class TestJourneyRepository:
 
         assert updated.status == JourneyStatus.PAUSED
 
+    @pytest.mark.parametrize(
+        "original_status",
+        [
+            JourneyStatus.ACTIVE,
+            JourneyStatus.PAUSED,
+            JourneyStatus.COMPLETED,
+        ],
+    )
+    def test_archive_and_restore_preserve_original_status(
+        self,
+        journey_repo: JourneyRepository,
+        original_status: JourneyStatus,
+    ) -> None:
+        journey = journey_repo.create(
+            name=f"Journey {original_status.value}",
+            description="",
+            tracking_method=TrackingMethod.COUNT,
+            target_value=10,
+            unit=None,
+            start_date=date(2026, 1, 1),
+        )
+        if original_status != JourneyStatus.ACTIVE:
+            journey_repo.update(journey.id, status=original_status)
+
+        archived = journey_repo.archive(journey.id)
+        restored = journey_repo.restore(journey.id, original_status)
+
+        assert archived.status == JourneyStatus.ARCHIVED
+        assert archived.archived_from_status == original_status
+        assert restored.status == original_status
+        assert restored.archived_from_status is None
+
     def test_update_name(
         self,
         journey_repo: JourneyRepository,

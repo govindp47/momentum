@@ -12,6 +12,7 @@
  */
 
 import type { TaskStatsResponse } from "@/types/ledger";
+import type { JourneyStatus } from "@/types/stride";
 
 export interface DashboardLedgerResponse {
   start_date: string; // ISO date string
@@ -31,9 +32,17 @@ export interface DashboardLedgerResponse {
 
 /** Stride tracking methods. Matches TrackingMethod StrEnum. */
 export type TrackingMethod = "milestone" | "count" | "quantity" | "duration";
-
-/** Stride journey lifecycle states. Matches JourneyStatus StrEnum. */
-export type JourneyStatus = "active" | "paused" | "completed" | "archived";
+export type JourneyCategory =
+  | "health_fitness"
+  | "mind_wellbeing"
+  | "learning_skills"
+  | "career_business"
+  | "money_finance"
+  | "relationships_family"
+  | "home_lifestyle"
+  | "creative_projects"
+  | "travel_adventure"
+  | "community_contribution";
 
 /** Stride event types. Matches EventType StrEnum. */
 export type EventType = "progress" | "milestone_completed";
@@ -42,11 +51,13 @@ export interface JourneyResponse {
   id: number;
   name: string;
   description: string;
+  category: JourneyCategory;
   tracking_method: TrackingMethod;
   target_value: number;
   unit: string | null;
   status: JourneyStatus;
   start_date: string; // ISO date string
+  started_at: string | null; // ISO datetime string
   target_date: string | null; // ISO date string or null
   created_at: string; // ISO datetime string
   updated_at: string; // ISO datetime string
@@ -59,6 +70,9 @@ export interface JourneyResponse {
   is_quantity_based: boolean;
   is_duration_based: boolean;
   accepts_progress: boolean;
+  quick_add_values: number[];
+  chapter_mode: "individual" | "repeating" | null;
+  chapter_blueprint: string | null;
 }
 
 export interface ProgressSummaryResponse {

@@ -7,10 +7,12 @@ from datetime import date
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Literal, NoReturn
+from typing import Annotated, Literal, NoReturn
+from uuid import UUID
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from fastapi import Path as PathParam
 from fastapi.responses import Response
 
 from momentum.api.dependencies import (
@@ -21,13 +23,16 @@ from momentum.api.dependencies import (
     get_stride_progress_service,
     get_stride_stats_service,
 )
+from momentum.moments.domain.models import MAX_INTEGER
 from momentum.stride.api.schemas import (
     AchievementResponse,
     CalendarResponse,
+    CatalogAchievementCreateRequest,
     DailyActivityResponse,
     DashboardJourneyResponse,
     DashboardResponse,
     ExportJsonResponse,
+    JourneyAchievementDetailsResponse,
     JourneyAnalyticsResponse,
     JourneyCreateRequest,
     JourneyResponse,
@@ -40,6 +45,8 @@ from momentum.stride.api.schemas import (
     ProgressCreateRequest,
     ProgressEventResponse,
     ProgressUpdateRequest,
+    RewindProgressRequest,
+    achievement_details_response,
     achievement_response,
     activity_response,
     journey_response,
@@ -60,14 +67,19 @@ from momentum.stride.domain.errors import (
     InvalidTrackingMethod,
     JourneyArchived,
     JourneyCompleted,
+    JourneyHistoryConflict,
     JourneyNotFound,
+    JourneyNotStarted,
     JourneyPaused,
+    JourneyRestartUnavailable,
     MilestoneNotBelongingToJourney,
     MilestoneNotFound,
     ProgressEventNotFound,
+    ProgressOperationConflict,
     StrideError,
     ValidationError,
 )
+from momentum.stride.domain.models import AchievementDraft, CatalogAchievementDraft
 from momentum.stride.services.achievement_service import AchievementService
 from momentum.stride.services.export_service import ExportService
 from momentum.stride.services.journey_service import JourneyService
@@ -83,7 +95,8 @@ router = APIRouter(
 LifecycleOperation = Literal[
     "pause",
     "resume",
-    "complete",
+    "start",
+    "restart",
     "archive",
     "reopen",
 ]
@@ -106,7 +119,7 @@ def _raise_http_error(exc: StrideError) -> NoReturn:
             detail=str(exc),
         ) from exc
 
-    if isinstance(exc, DuplicateJourneyName):
+    if isinstance(exc, (DuplicateJourneyName, JourneyHistoryConflict, ProgressOperationConflict)):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(exc),
@@ -117,7 +130,9 @@ def _raise_http_error(exc: StrideError) -> NoReturn:
         (
             JourneyArchived,
             JourneyPaused,
+            JourneyNotStarted,
             JourneyCompleted,
+            JourneyRestartUnavailable,
             InvalidLifecycleTransition,
             MilestoneNotBelongingToJourney,
         ),
@@ -191,7 +206,27 @@ def create_journey(
             unit=request.unit,
             start_date=request.start_date,
             target_date=request.target_date,
-            milestone_names=request.milestone_names,
+            category=request.category,
+            quick_add_values=request.quick_add_values,
+            chapter_mode=request.chapter_mode,
+            chapter_names=request.chapter_names,
+            chapter_blueprint=request.chapter_blueprint,
+            achievements=(
+                [
+                    CatalogAchievementDraft(item.title, item.description, item.stone, item.criteria)
+                    if isinstance(item, CatalogAchievementCreateRequest)
+                    else AchievementDraft(
+                        title=item.title,
+                        description=item.description,
+                        condition=item.condition,
+                        threshold=item.threshold,
+                        stone=item.stone,
+                    )
+                    for item in request.achievements
+                ]
+                if request.achievements is not None
+                else None
+            ),
         )
         return journey_response(journey)
     except StrideError as exc:
@@ -209,6 +244,22 @@ def get_journey(
 ) -> JourneyResponse:
     try:
         return journey_response(service.get_journey(journey))
+    except StrideError as exc:
+        _raise_http_error(exc)
+
+
+@router.get(
+    "/journeys/{journey}/connected",
+    response_model=list[JourneyResponse],
+    summary="List all runs connected to a journey",
+    responses={404: {"description": "Journey not found."}},
+)
+def list_connected_journeys(
+    journey: str,
+    service: JourneyService = Depends(get_stride_journey_service),
+) -> list[JourneyResponse]:
+    try:
+        return [journey_response(run) for run in service.list_connected_journeys(journey)]
     except StrideError as exc:
         _raise_http_error(exc)
 
@@ -245,6 +296,12 @@ def update_journey(
             clear_unit=request.clear_unit,
             target_date=request.target_date,
             clear_target_date=request.clear_target_date,
+            category=request.category,
+            start_date=request.start_date,
+            quick_add_values=request.quick_add_values,
+            chapter_blueprint=request.chapter_blueprint,
+            chapter_titles=request.chapter_titles,
+            confirm_history_impact=request.confirm_history_impact,
         )
         return journey_response(updated)
     except StrideError as exc:
@@ -260,7 +317,8 @@ def _lifecycle_operation(
         handler = {
             "pause": service.pause,
             "resume": service.resume,
-            "complete": service.complete,
+            "start": service.start,
+            "restart": service.restart,
             "archive": service.archive,
             "reopen": service.reopen,
         }[operation]
@@ -295,15 +353,32 @@ def resume_journey(
 
 
 @router.post(
-    "/journeys/{journey}/complete",
+    "/journeys/{journey}/start",
     response_model=JourneyResponse,
-    summary="Complete a journey",
+    summary="Start a planned journey",
 )
-def complete_journey(
+def start_journey(
     journey: str,
     service: JourneyService = Depends(get_stride_journey_service),
 ) -> JourneyResponse:
-    return _lifecycle_operation("complete", journey, service)
+    return _lifecycle_operation("start", journey, service)
+
+
+@router.post(
+    "/journeys/{journey}/restart",
+    response_model=JourneyResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create a planned run from a completed journey",
+    responses={
+        404: {"description": "Journey not found."},
+        409: {"description": "The source or another run in its group is unfinished."},
+    },
+)
+def restart_journey(
+    journey: str,
+    service: JourneyService = Depends(get_stride_journey_service),
+) -> JourneyResponse:
+    return _lifecycle_operation("restart", journey, service)
 
 
 @router.post(
@@ -321,7 +396,7 @@ def archive_journey(
 @router.post(
     "/journeys/{journey}/reopen",
     response_model=JourneyResponse,
-    summary="Reopen a journey",
+    summary="Restore an archived journey",
 )
 def reopen_journey(
     journey: str,
@@ -497,12 +572,24 @@ def reopen_milestone(
     response_model=ProgressEventResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Log progress",
+    responses={
+        409: {"description": "Journey state or an existing operation conflicts with this log."}
+    },
 )
 def log_progress(
     journey: str,
     request: ProgressCreateRequest,
     service: ProgressService = Depends(get_stride_progress_service),
+    operation_id: Annotated[
+        UUID | None,
+        Header(
+            alias="Idempotency-Key", description="Reuse this UUID and payload to retry one log."
+        ),
+    ] = None,
 ) -> ProgressEventResponse:
+    """A keyed retry returns the existing event, including subsequent edits.
+    Reusing a key after deletion or with different input returns a conflict.
+    """
     try:
         event = service.log_progress(
             journey,
@@ -510,6 +597,8 @@ def log_progress(
             duration_seconds=request.duration_seconds,
             occurred_at=request.occurred_at,
             note=request.note,
+            milestone_id=request.milestone_id,
+            operation_id=operation_id,
         )
         return progress_response(event)
     except StrideError as exc:
@@ -580,6 +669,53 @@ def delete_progress_event(
 ) -> Response:
     try:
         service.delete_event(event_id)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+    except StrideError as exc:
+        _raise_http_error(exc)
+
+
+@router.patch(
+    "/journeys/{journey_id}/progress/{event_id}",
+    response_model=ProgressEventResponse,
+    summary="Edit a recorded journey checkpoint",
+)
+def update_checkpoint(
+    journey_id: int,
+    event_id: int,
+    request: ProgressUpdateRequest,
+    service: ProgressService = Depends(get_stride_progress_service),
+) -> ProgressEventResponse:
+    try:
+        return progress_response(
+            service.edit_event(
+                event_id,
+                journey_id=journey_id,
+                value=request.value,
+                clear_value=request.clear_value,
+                duration_seconds=request.duration_seconds,
+                clear_duration=request.clear_duration,
+                occurred_at=request.occurred_at,
+                note=request.note,
+                clear_note=request.clear_note,
+            )
+        )
+    except StrideError as exc:
+        _raise_http_error(exc)
+
+
+@router.post(
+    "/journeys/{journey_id}/progress/{event_id}/rewind",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Remove a journey checkpoint and all later checkpoints",
+)
+def rewind_progress(
+    journey_id: int,
+    event_id: int,
+    request: RewindProgressRequest,
+    service: ProgressService = Depends(get_stride_progress_service),
+) -> Response:
+    try:
+        service.rewind(journey_id, event_id, expected_ids=request.event_ids)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
     except StrideError as exc:
         _raise_http_error(exc)
@@ -759,14 +895,45 @@ def get_dashboard(
 )
 def get_achievements(
     journey: str | None = None,
+    include_locked: bool = False,
     journey_service: JourneyService = Depends(get_stride_journey_service),
     service: AchievementService = Depends(get_stride_achievement_service),
 ) -> list[AchievementResponse]:
     try:
         current = journey_service.get_journey(journey) if journey else None
-        achievements = service.get_achievements(current)
+        achievements = service.get_achievements(
+            current, include_locked=include_locked and current is not None
+        )
 
         return [achievement_response(item) for item in achievements]
+    except StrideError as exc:
+        _raise_http_error(exc)
+
+
+# ---------------------------------------------------------------------------
+# Achievement details and explicit refresh
+# ---------------------------------------------------------------------------
+
+
+@router.get("/journeys/{journey_id}/achievements", response_model=JourneyAchievementDetailsResponse)
+def get_achievement_details(
+    journey_id: Annotated[int, PathParam(gt=0, le=MAX_INTEGER)],
+    service: AchievementService = Depends(get_stride_achievement_service),
+) -> JourneyAchievementDetailsResponse:
+    try:
+        return achievement_details_response(service.details(journey_id))
+    except StrideError as exc:
+        _raise_http_error(exc)
+
+
+@router.post("/journeys/{journey_id}/achievements/refresh", status_code=status.HTTP_204_NO_CONTENT)
+def refresh_achievements(
+    journey_id: Annotated[int, PathParam(gt=0, le=MAX_INTEGER)],
+    service: JourneyService = Depends(get_stride_journey_service),
+) -> Response:
+    try:
+        service.refresh_achievements(journey_id)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
     except StrideError as exc:
         _raise_http_error(exc)
 

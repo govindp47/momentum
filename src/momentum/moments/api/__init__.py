@@ -1,0 +1,1 @@
+"""Authenticated Moments read adapters."""

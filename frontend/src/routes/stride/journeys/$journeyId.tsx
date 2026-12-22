@@ -3,28 +3,22 @@ import {
   Archive,
   ArrowLeft,
   CalendarDays,
-  Check,
+  ChevronRight,
+  Flag,
   Edit3,
   Flame,
   MoreHorizontal,
   Pause,
   Play,
   Plus,
+  Repeat2,
+  RotateCcw,
   Target,
-  Trash2,
-  TrendingUp,
 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -32,28 +26,34 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ProgressDialog } from "@/components/stride/progress-dialog";
+import { JourneyActivityCalendar } from "@/components/stride/journey-activity-calendar";
+import { JourneyRewards } from "@/components/stride/journey-rewards";
+import { JourneyPath } from "@/components/stride/journey-path";
+import { JourneyAchievementTrail } from "@/components/stride/journey-achievement-trail";
+import { JourneyEditor } from "@/components/stride/journey-editor";
 import { resolveJourneyIcon } from "@/components/stride/icons";
 import { formatValue } from "@/components/stride/journey-card";
 import {
   useJourney,
   useJourneyMilestones,
-  useProgressHistory,
   useJourneyStats,
   usePauseJourney,
   useResumeJourney,
-  useCompleteJourney,
+  useStartJourney,
+  useRestartJourney,
+  useConnectedJourneys,
   useArchiveJourney,
-  useUpdateJourney,
+  useRestoreJourney,
   useCompleteMilestone,
-  useReopenMilestone,
-  useDeleteProgressEvent,
 } from "@/hooks/queries/use-stride";
-import { formatPercentage } from "@/lib/utils";
+import { cn, formatPercentage } from "@/lib/utils";
+import { journeyCategoryMetadata } from "@/lib/journey-categories";
+
+const journeyOptionClass =
+  "cursor-pointer rounded-2xl border border-border/60 bg-card/60 px-2.5 py-2 text-xs font-semibold focus:bg-accent/60";
 
 export const Route = createFileRoute("/stride/journeys/$journeyId")({
   head: () => ({
@@ -79,24 +79,30 @@ function JourneyDetailPage() {
     isLoading: journeyLoading,
     error: journeyError,
   } = useJourney(journeyId);
-  const { data: milestones, isLoading: milestonesLoading } =
-    useJourneyMilestones(journeyId);
-  const { data: progressHistory } = useProgressHistory(journeyId, { limit: 8 });
-  const { data: stats } = useJourneyStats(journeyId);
+  const milestoneQuery = useJourneyMilestones(
+    journeyId > 0 ? journeyId : undefined,
+  );
+  const { data: milestones } = milestoneQuery;
+  const statsQuery = useJourneyStats(journeyId);
+  const { data: stats } = statsQuery;
+  const runs = useConnectedJourneys(journeyId);
 
   const pauseJourney = usePauseJourney();
   const resumeJourney = useResumeJourney();
-  const completeJourney = useCompleteJourney();
+  const startJourney = useStartJourney();
+  const restartJourney = useRestartJourney();
   const archiveJourney = useArchiveJourney();
-  const updateJourney = useUpdateJourney();
+  const restoreJourney = useRestoreJourney();
   const completeMilestone = useCompleteMilestone();
-  const reopenMilestone = useReopenMilestone();
-  const deleteProgressEvent = useDeleteProgressEvent();
 
   const [logOpen, setLogOpen] = useState(false);
-  const [editOpen, setEditOpen] = useState(false);
-  const [editName, setEditName] = useState("");
-  const [editDescription, setEditDescription] = useState("");
+  const [logMilestoneId, setLogMilestoneId] = useState<number>();
+  const questlineRef = useRef<HTMLElement>(null);
+  const journeyHeadingRef = useRef<HTMLHeadingElement>(null);
+  const logTriggerRef = useRef<HTMLButtonElement>(null);
+  const journeyOptionsRef = useRef<HTMLButtonElement>(null);
+  const editTriggerRef = useRef<HTMLElement | null>(null);
+  const [editor, setEditor] = useState<{ checkpointId?: number }>();
 
   if (!Number.isFinite(journeyId) || journeyId <= 0) {
     return (
@@ -123,17 +129,8 @@ function JourneyDetailPage() {
       <AppShell subApp="stride">
         <div className="mx-auto w-full max-w-5xl animate-fade-up space-y-5 pb-12">
           <Skeleton className="h-7 w-28 rounded-lg" />
-          <div className="rounded-xl border border-border/70 bg-card/80 p-5 shadow-sm backdrop-blur-sm md:p-6">
-            <div className="flex items-start gap-4">
-              <Skeleton className="h-11 w-11 shrink-0 rounded-lg" />
-              <div className="min-w-0 flex-1 space-y-2">
-                <Skeleton className="h-3 w-24 rounded" />
-                <Skeleton className="h-8 w-64 rounded-lg" />
-                <Skeleton className="h-4 w-full max-w-xl rounded" />
-              </div>
-            </div>
-          </div>
-          <Skeleton className="h-64 w-full rounded-xl" />
+          <Skeleton className="h-72 w-full rounded-2xl" />
+          <Skeleton className="h-56 w-full rounded-xl" />
         </div>
       </AppShell>
     );
@@ -162,51 +159,63 @@ function JourneyDetailPage() {
     );
   }
 
-  const Icon = resolveJourneyIcon(journey.tracking_method);
+  const category = journeyCategoryMetadata[journey.category];
+  const planned = journey.status === "planned";
+  const completed = journey.status === "completed";
+  const canPlanAnotherRun =
+    completed &&
+    runs.isSuccess &&
+    !runs.isFetching &&
+    runs.data.every((run) => run.is_completed);
+  const lifecycleActions = [
+    startJourney,
+    restartJourney,
+    pauseJourney,
+    resumeJourney,
+    archiveJourney,
+    restoreJourney,
+  ];
+  const lifecyclePending = lifecycleActions.some((action) => action.isPending);
+  const lifecycleError = lifecycleActions.reduce((latest, action) =>
+    action.submittedAt > latest.submittedAt ? action : latest,
+  ).error;
+  const Icon = resolveJourneyIcon(journey.category, journey.tracking_method);
   const percentage =
     stats?.progress.percentage ?? (journey.is_completed ? 100 : 0);
   const currentValue = stats?.progress.current_value ?? 0;
 
-  const openEdit = () => {
-    setEditName(journey.name);
-    setEditDescription(journey.description);
-    setEditOpen(true);
-  };
-
-  const saveEdit = () => {
-    updateJourney.mutate(
+  const handleCompleteMilestone = (milestoneId: number) => {
+    completeMilestone.mutate(
+      { journeyId: journey.id, milestoneId, payload: {} },
       {
-        journeyId: journey.id,
-        payload: {
-          name: editName.trim() || null,
-          description: editDescription.trim() || null,
-        },
-      },
-      {
-        onSuccess: () => {
-          setEditOpen(false);
-          toast.success("Journey updated");
-        },
-        onError: () => toast.error("Failed to update journey"),
+        onSuccess: () => toast.success("Milestone completed!"),
+        onError: () => toast.error("Failed to complete milestone"),
       },
     );
   };
 
-  const handleToggleMilestone = (milestoneId: number, isCompleted: boolean) => {
-    if (isCompleted) {
-      reopenMilestone.mutate(
-        { journeyId: journey.id, milestoneId },
-        { onError: () => toast.error("Failed to reopen milestone") },
-      );
-    } else {
-      completeMilestone.mutate(
-        { journeyId: journey.id, milestoneId, payload: {} },
-        {
-          onSuccess: () => toast.success("Milestone completed!"),
-          onError: () => toast.error("Failed to complete milestone"),
-        },
-      );
-    }
+  const handlePlanAnotherRun = () => {
+    restartJourney.mutate(journey.id, {
+      onSuccess: (run) => {
+        toast.success("Your next run is on deck");
+        void navigate({
+          to: "/stride/journeys/$journeyId",
+          params: { journeyId: String(run.id) },
+        });
+      },
+    });
+  };
+
+  const handleLogProgress = () => {
+    const questline = questlineRef.current;
+    if (!questline) return;
+    questline.focus({ preventScroll: true });
+    questline.scrollIntoView({
+      block: "start",
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        ? "instant"
+        : "smooth",
+    });
   };
 
   const formattedTargetDate = journey.target_date
@@ -230,7 +239,12 @@ function JourneyDetailPage() {
 
   return (
     <AppShell subApp="stride">
-      <div className="mx-auto w-full max-w-5xl animate-fade-up space-y-7 pb-12 md:space-y-8">
+      <div
+        className={cn(
+          "mx-auto w-full max-w-5xl animate-fade-up space-y-4 pb-12 md:space-y-5",
+          category.accentClass,
+        )}
+      >
         <Link
           to="/stride/journeys"
           className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[14px] font-semibold text-muted-foreground transition-colors hover:bg-accent/40 hover:text-foreground"
@@ -239,49 +253,82 @@ function JourneyDetailPage() {
           All journeys
         </Link>
 
-        <header className="overflow-hidden rounded-xl border border-border/70 bg-card/80 p-5 shadow-sm backdrop-blur-sm md:p-6">
-          <div className="flex items-start justify-between gap-4">
-            <div className="flex min-w-0 items-start gap-3.5">
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-violet-500/20 bg-violet-500/10">
-                <Icon className="h-5 w-5 text-violet-500" />
-              </div>
-
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <p className="text-[9px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
-                    {journey.status} journey
-                  </p>
-                  {journey.is_completed && (
-                    <span className="rounded-full border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 text-[9px] font-semibold text-emerald-500">
-                      Completed
-                    </span>
-                  )}
-                  {journey.is_paused && (
-                    <span className="rounded-full border border-amber-500/20 bg-amber-500/10 px-2 py-0.5 text-[9px] font-semibold text-amber-500">
-                      Paused
-                    </span>
-                  )}
-                </div>
-
-                <h1 className="mt-1 truncate text-2xl font-bold tracking-tight md:text-3xl">
-                  {journey.name}
-                </h1>
-
-                {journey.description && (
-                  <p className="mt-2 max-w-2xl text-xs leading-relaxed text-muted-foreground">
-                    {journey.description}
-                  </p>
+        <header className="relative isolate overflow-hidden rounded-3xl border border-(--journey-accent)/30 bg-card/80 p-5 shadow-sm md:p-7">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 -z-10 bg-[radial-gradient(ellipse_at_top_right,color-mix(in_oklab,var(--journey-accent)_33%,transparent),transparent_68%),linear-gradient(125deg,color-mix(in_oklab,var(--journey-accent)_11%,transparent),transparent_57%)] dark:bg-[radial-gradient(ellipse_at_top_right,color-mix(in_oklab,var(--journey-accent)_28%,transparent),transparent_68%),linear-gradient(125deg,color-mix(in_oklab,var(--journey-accent)_10%,transparent),transparent_57%)]"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 right-0 -z-10 h-full w-2/3 bg-[radial-gradient(circle,var(--journey-accent)_0.8px,transparent_1.3px)] bg-size-[18px_18px] opacity-25 mask-[radial-gradient(ellipse_at_top_right,black,transparent_68%)]"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-8 right-14 -z-10 hidden size-56 rotate-12 items-center justify-center text-(--journey-accent) opacity-25 md:flex"
+          >
+            <div className="absolute inset-0 rounded-[2.5rem] border border-current/50" />
+            <div className="absolute inset-5 rounded-[2rem] border border-current/70" />
+            <div className="absolute inset-10 rounded-[1.5rem] border border-current" />
+            <Icon className="size-20" strokeWidth={1.1} />
+          </div>
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2.5">
+            <div className="contents">
+              <div className="col-start-1 row-start-1 flex min-w-0 flex-wrap items-center gap-2.5">
+                <span className="inline-flex items-center gap-2 rounded-2xl border border-(--journey-accent)/30 bg-card/75 px-2.5 py-1.5 text-xs font-semibold">
+                  <Icon
+                    className="size-4 shrink-0 text-(--journey-accent)"
+                    aria-hidden="true"
+                  />
+                  {category.label}
+                </span>
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground capitalize">
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "size-1.5 rounded-full",
+                      journey.is_active && "bg-(--journey-accent)",
+                      journey.is_paused && "bg-status-warning",
+                      journey.is_completed && "bg-status-success",
+                      (journey.is_archived || planned) && "bg-muted-foreground",
+                    )}
+                  />
+                  {planned ? "On deck" : journey.status}
+                </span>
+                {journey.run_number != null && (
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground tabular-nums">
+                    <Repeat2
+                      aria-hidden="true"
+                      className="size-3.5 shrink-0 text-violet-600 dark:text-violet-400"
+                    />
+                    Run {journey.run_number}
+                  </span>
                 )}
               </div>
+
+              <h1
+                ref={journeyHeadingRef}
+                tabIndex={-1}
+                className="col-span-full row-start-2 mt-3.5 max-w-2xl text-3xl leading-tight font-bold tracking-tight wrap-anywhere sm:text-4xl"
+              >
+                {journey.name}
+              </h1>
+
+              {journey.description && (
+                <p className="col-span-full row-start-3 mt-2 max-w-xl text-sm leading-relaxed wrap-anywhere text-muted-foreground">
+                  {journey.description}
+                </p>
+              )}
             </div>
 
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
+                  ref={journeyOptionsRef}
                   variant="ghost"
                   size="icon"
                   aria-label="Journey options"
-                  className="h-8 w-8 shrink-0 rounded-lg"
+                  disabled={lifecyclePending}
+                  className="col-start-2 row-start-1 size-9 rounded-2xl border border-(--journey-accent)/25 bg-card/55 hover:bg-card"
                 >
                   <MoreHorizontal className="h-4 w-4" />
                 </Button>
@@ -289,17 +336,30 @@ function JourneyDetailPage() {
 
               <DropdownMenuContent
                 align="end"
-                className="rounded-xl border-border/70 bg-card/95 shadow-lg backdrop-blur-sm"
+                sideOffset={8}
+                collisionPadding={12}
+                className="w-44 space-y-1 rounded-3xl border-border/70 bg-card/95 p-1.5 shadow-lg backdrop-blur-sm"
               >
-                <DropdownMenuItem onSelect={openEdit}>
-                  <Edit3 className="mr-2 h-3.5 w-3.5" />
-                  Edit
-                </DropdownMenuItem>
+                {!journey.is_archived && (
+                  <>
+                    <DropdownMenuItem
+                      className={journeyOptionClass}
+                      onSelect={() => {
+                        editTriggerRef.current = journeyOptionsRef.current;
+                        setEditor({});
+                      }}
+                    >
+                      <Edit3 className="size-3.5" />
+                      Edit
+                    </DropdownMenuItem>
 
-                <DropdownMenuSeparator />
+                    {!planned && <DropdownMenuSeparator />}
+                  </>
+                )}
 
                 {journey.is_active && (
                   <DropdownMenuItem
+                    className={journeyOptionClass}
                     onSelect={() =>
                       pauseJourney.mutate(journey.id, {
                         onSuccess: () => toast.success("Journey paused"),
@@ -307,13 +367,14 @@ function JourneyDetailPage() {
                       })
                     }
                   >
-                    <Pause className="mr-2 h-3.5 w-3.5" />
+                    <Pause className="size-3.5" />
                     Pause
                   </DropdownMenuItem>
                 )}
 
                 {journey.is_paused && (
                   <DropdownMenuItem
+                    className={journeyOptionClass}
                     onSelect={() =>
                       resumeJourney.mutate(journey.id, {
                         onSuccess: () => toast.success("Journey resumed"),
@@ -321,433 +382,458 @@ function JourneyDetailPage() {
                       })
                     }
                   >
-                    <Play className="mr-2 h-3.5 w-3.5" />
+                    <Play className="size-3.5" />
                     Resume
                   </DropdownMenuItem>
                 )}
 
-                {(journey.is_active || journey.is_paused) && (
+                {!journey.is_archived && !planned && (
+                  <>
+                    <DropdownMenuSeparator />
+
+                    <DropdownMenuItem
+                      className={cn(
+                        journeyOptionClass,
+                        "text-destructive focus:bg-destructive/10 focus:text-destructive",
+                      )}
+                      onSelect={() =>
+                        archiveJourney.mutate(journey.id, {
+                          onSuccess: () => {
+                            toast.success("Journey archived");
+                            void navigate({ to: "/stride/journeys" });
+                          },
+                          onError: () => toast.error("Failed to archive"),
+                        })
+                      }
+                    >
+                      <Archive className="size-3.5" />
+                      Archive
+                    </DropdownMenuItem>
+                  </>
+                )}
+
+                {journey.is_archived && (
                   <DropdownMenuItem
+                    className={journeyOptionClass}
                     onSelect={() =>
-                      completeJourney.mutate(journey.id, {
-                        onSuccess: () => toast.success("Journey completed!"),
-                        onError: () => toast.error("Failed to complete"),
+                      restoreJourney.mutate(journey.id, {
+                        onSuccess: (restored) =>
+                          toast.success(
+                            `Journey restored to ${restored.status}`,
+                          ),
+                        onError: () => toast.error("Failed to restore"),
                       })
                     }
                   >
-                    <Check className="mr-2 h-3.5 w-3.5" />
-                    Mark complete
+                    <RotateCcw className="size-3.5" />
+                    Restore
                   </DropdownMenuItem>
                 )}
-
-                <DropdownMenuSeparator />
-
-                <DropdownMenuItem
-                  className="text-destructive focus:text-destructive"
-                  onSelect={() =>
-                    archiveJourney.mutate(journey.id, {
-                      onSuccess: () => {
-                        toast.success("Journey archived");
-                        void navigate({ to: "/stride/journeys" });
-                      },
-                      onError: () => toast.error("Failed to archive"),
-                    })
-                  }
-                >
-                  <Archive className="mr-2 h-3.5 w-3.5" />
-                  Archive
-                </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
-        </header>
-
-        <section className="grid gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(240px,0.8fr)]">
-          <div className="overflow-hidden rounded-xl border border-border/70 bg-card/80 p-5 shadow-sm backdrop-blur-sm md:p-6">
-            <div className="grid gap-7 sm:grid-cols-[auto_1fr] sm:items-center">
-              <div className="relative flex h-32 w-32 items-center justify-center sm:h-36 sm:w-36">
-                <div
-                  className="absolute inset-0 rounded-full p-[9px]"
-                  style={{
-                    background: `conic-gradient(
-                      var(--primary) ${percentage}%,
-                      color-mix(in oklch, var(--border) 70%, transparent) ${percentage}% 100%
-                    )`,
-                  }}
-                >
-                  <div className="h-full w-full rounded-full bg-card" />
-                </div>
-
-                <div className="relative z-10 flex flex-col items-center justify-center text-center">
-                  <div className="text-3xl font-bold tracking-tight sm:text-3xl">
-                    {formatPercentage(percentage)}
-                  </div>
-                  <div className="mt-1.5 text-[9px] font-bold uppercase tracking-[0.1em] text-muted-foreground">
-                    Complete
-                  </div>
-                </div>
-              </div>
-
-              <div className="min-w-0">
-                <div className="text-2xl font-bold tracking-tight md:text-3xl">
-                  {formatValue(currentValue)}{" "}
-                  <span className="text-sm font-normal text-muted-foreground md:text-base">
-                    / {formatValue(journey.target_value)}
-                    {journey.unit ? ` ${journey.unit}` : ""}
-                  </span>
-                </div>
-
-                <Progress
-                  value={percentage}
-                  className="mt-4 h-1.5 bg-secondary"
-                />
-
-                <p className="mt-3 text-[12px] leading-relaxed text-muted-foreground">
-                  {formatValue(
-                    Math.max(0, journey.target_value - currentValue),
-                  )}
-                  {journey.unit ? ` ${journey.unit}` : ""} remaining
-                  {formattedTargetDate
-                    ? ` · target ${formattedTargetDate}`
-                    : ""}
-                </p>
-
-                {journey.accepts_progress && (
-                  <div className="mt-5 flex flex-wrap gap-2">
-                    <Button
-                      onClick={() => setLogOpen(true)}
-                      className="h-8 rounded-lg text-[10px] shadow-sm"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      Log progress
-                    </Button>
-
-                    {journey.is_active && (
-                      <Button
-                        variant="outline"
-                        className="h-8 rounded-lg text-[10px]"
-                        onClick={() =>
-                          pauseJourney.mutate(journey.id, {
-                            onSuccess: () => toast.success("Journey paused"),
-                            onError: () => toast.error("Failed to pause"),
-                          })
-                        }
-                      >
-                        <Pause className="h-3.5 w-3.5" />
-                        Pause
-                      </Button>
-                    )}
-
-                    {journey.is_paused && (
-                      <Button
-                        variant="outline"
-                        className="h-8 rounded-lg text-[10px]"
-                        onClick={() =>
-                          resumeJourney.mutate(journey.id, {
-                            onSuccess: () => toast.success("Journey resumed"),
-                            onError: () => toast.error("Failed to resume"),
-                          })
-                        }
-                      >
-                        <Play className="h-3.5 w-3.5" />
-                        Resume
-                      </Button>
-                    )}
-                  </div>
+          <div className="mt-6 grid items-end gap-4 sm:grid-cols-[minmax(0,1fr)_auto] md:gap-6">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <span className="text-xs font-semibold text-muted-foreground">
+                  Progress
+                </span>
+                {stats ? (
+                  <>
+                    <span className="text-2xl font-bold tracking-tight tabular-nums">
+                      {formatPercentage(percentage)}
+                    </span>
+                    <span className="text-xs wrap-anywhere text-muted-foreground tabular-nums">
+                      {formatValue(currentValue)} /{" "}
+                      {formatValue(journey.target_value)}
+                      {journey.unit ? ` ${journey.unit}` : ""}
+                    </span>
+                  </>
+                ) : statsQuery.isError ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={statsQuery.isFetching}
+                    onClick={() => void statsQuery.refetch()}
+                  >
+                    Retry progress
+                  </Button>
+                ) : (
+                  <Skeleton
+                    className="h-7 w-24 rounded-md"
+                    aria-label="Loading progress"
+                    role="status"
+                  />
                 )}
               </div>
-            </div>
-          </div>
-
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-1">
-            <DetailStatCard
-              icon={Flame}
-              label="Current streak"
-              value={`${stats?.streak.current_streak ?? "–"} days`}
-              note={`Best: ${stats?.streak.longest_streak ?? "–"} days · ${stats?.streak.active_days ?? "–"} active days`}
-              iconClass="text-orange-500"
-              iconBgClass="bg-orange-500/10"
-              borderClass="border-orange-500/20"
-            />
-
-            <DetailStatCard
-              icon={CalendarDays}
-              label="Time in motion"
-              value={`${stats?.pace.days_elapsed ?? "–"} days`}
-              note={`Started ${formattedStartDate}`}
-              iconClass="text-sky-500"
-              iconBgClass="bg-sky-500/10"
-              borderClass="border-sky-500/20"
-            />
-          </div>
-        </section>
-
-        <section className="grid gap-4 lg:grid-cols-2">
-          <div className="overflow-hidden rounded-xl border border-border/70 bg-card/80 p-5 shadow-sm backdrop-blur-sm md:p-6">
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
-                  Up next
+              <Progress
+                aria-label="Journey progress"
+                value={stats || journey.is_completed ? percentage : null}
+                className="mt-2.5 h-2.5 bg-card/75 ring-1 ring-(--journey-accent)/20 [&>div]:bg-(--journey-accent)"
+              />
+              {stats && currentValue < journey.target_value && (
+                <p className="mt-2 text-xs wrap-anywhere text-muted-foreground">
+                  {formatValue(journey.target_value - currentValue)}
+                  {journey.unit ? ` ${journey.unit}` : ""} remaining
                 </p>
-                <h2 className="mt-1 text-xl font-bold tracking-tight md:text-2xl">
-                  Milestone path
-                </h2>
-              </div>
-
-              <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-violet-500/20 bg-violet-500/10">
-                <Target className="h-4 w-4 text-violet-500" />
-              </div>
+              )}
             </div>
 
-            {milestonesLoading ? (
-              <div className="mt-7 space-y-4">
-                {[1, 2, 3].map((k) => (
-                  <Skeleton key={k} className="h-7 w-full rounded-lg" />
-                ))}
-              </div>
-            ) : milestones && milestones.length > 0 ? (
-              <div className="mt-7 space-y-2">
-                {milestones.map((m, i) => (
-                  <div key={m.id} className="flex gap-3.5">
-                    <div className="flex flex-col items-center">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleToggleMilestone(m.id, m.is_completed)
-                        }
-                        aria-label={
-                          m.is_completed
-                            ? `Reopen milestone: ${m.name}`
-                            : `Complete milestone: ${m.name}`
-                        }
-                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full border transition-colors ${
-                          m.is_completed
-                            ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-500"
-                            : "border-border/70 bg-secondary/70 text-muted-foreground hover:border-primary/40 hover:bg-primary/5"
-                        }`}
-                      >
-                        {m.is_completed ? (
-                          <Check className="h-3.5 w-3.5" />
-                        ) : (
-                          <span className="text-[10px] font-bold">{i + 1}</span>
-                        )}
-                      </button>
-
-                      {i < milestones.length - 1 && (
-                        <div
-                          className={`h-10 w-px ${
-                            m.is_completed
-                              ? "bg-emerald-500/30"
-                              : "bg-border/70"
-                          }`}
-                        />
-                      )}
-                    </div>
-
-                    <div className="min-w-0">
-                      <div
-                        className={`text-[14px] ${
-                          m.is_completed
-                            ? "font-semibold text-foreground"
-                            : "font-medium text-muted-foreground"
-                        }`}
-                      >
-                        {m.name}
-                      </div>
-
-                      {m.description && (
-                        <div className="text-[11px] leading-relaxed text-muted-foreground">
-                          {m.description}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="mt-7 rounded-lg border border-border/60 bg-background/20 p-4 text-xs text-muted-foreground">
-                No milestones added yet.
-              </div>
+            {planned && (
+              <Button
+                disabled={lifecyclePending}
+                onClick={() =>
+                  startJourney.mutate(journey.id, {
+                    onSuccess: () => {
+                      toast.success("Journey started");
+                      journeyHeadingRef.current?.focus({ preventScroll: true });
+                    },
+                    onError: (error) =>
+                      toast.error(error.message || "Failed to start journey"),
+                  })
+                }
+                className="justify-self-start rounded-3xl shadow-sm sm:self-center"
+              >
+                <Play className="size-4" aria-hidden="true" />
+                {startJourney.isPending ? "Starting…" : "Start journey"}
+              </Button>
+            )}
+            {journey.is_paused && (
+              <Button
+                disabled={lifecyclePending}
+                onClick={() =>
+                  resumeJourney.mutate(journey.id, {
+                    onSuccess: () => toast.success("Journey resumed"),
+                    onError: () => toast.error("Failed to resume"),
+                  })
+                }
+                className="justify-self-start rounded-3xl shadow-sm sm:self-center"
+              >
+                <Play className="size-4" aria-hidden="true" />
+                {resumeJourney.isPending ? "Resuming…" : "Resume"}
+              </Button>
+            )}
+            {journey.is_archived && (
+              <Button
+                disabled={lifecyclePending}
+                onClick={() =>
+                  restoreJourney.mutate(journey.id, {
+                    onSuccess: (restored) =>
+                      toast.success(`Journey restored to ${restored.status}`),
+                    onError: () => toast.error("Failed to restore"),
+                  })
+                }
+                className="justify-self-start rounded-3xl shadow-sm sm:self-center"
+              >
+                <RotateCcw className="size-4" aria-hidden="true" />
+                {restoreJourney.isPending ? "Restoring…" : "Restore"}
+              </Button>
+            )}
+            {(completed ||
+              (journey.accepts_progress && !journey.is_milestone_based)) && (
+              <Button
+                disabled={lifecyclePending || (completed && !canPlanAnotherRun)}
+                onClick={completed ? handlePlanAnotherRun : handleLogProgress}
+                className={cn(
+                  "justify-self-start rounded-3xl border border-(--journey-accent)/40 text-background shadow-sm sm:self-center",
+                  completed
+                    ? "bg-[color-mix(in_oklab,var(--secondary-accent)_55%,var(--foreground))] hover:bg-[color-mix(in_oklab,var(--secondary-accent)_40%,var(--foreground))]"
+                    : "bg-[color-mix(in_oklab,var(--journey-accent)_35%,var(--foreground))] hover:bg-[color-mix(in_oklab,var(--journey-accent)_20%,var(--foreground))]",
+                )}
+              >
+                {completed ? (
+                  <>
+                    <Repeat2 className="size-4" aria-hidden="true" />
+                    {restartJourney.isPending
+                      ? "Planning your next run…"
+                      : "Plan another run"}
+                  </>
+                ) : (
+                  <>
+                    <Plus className="size-4" aria-hidden="true" />
+                    Log progress
+                  </>
+                )}
+              </Button>
             )}
           </div>
 
-          <div className="overflow-hidden rounded-xl border border-border/70 bg-card/80 p-5 shadow-sm backdrop-blur-sm md:p-6">
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
-                  Timeline
-                </p>
-                <h2 className="mt-1 text-xl font-bold tracking-tight md:text-2xl">
-                  Recent activity
-                </h2>
-              </div>
+          {lifecycleError && (
+            <p role="alert" className="mt-3 text-sm text-destructive">
+              {lifecycleError.message}
+            </p>
+          )}
 
-              <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-emerald-500/20 bg-emerald-500/10">
-                <TrendingUp className="h-4 w-4 text-emerald-500" />
-              </div>
-            </div>
+          <dl className="mt-5 grid grid-cols-2 gap-3 border-t border-(--journey-accent)/20 pt-4 sm:grid-cols-[1fr_1fr_1fr] sm:gap-5">
+            <DetailStat
+              icon={Flame}
+              label="Current streak"
+              value={stats ? `${stats.streak.current_streak} days` : "–"}
+              note={
+                stats
+                  ? `Best ${stats.streak.longest_streak} days · ${stats.streak.active_days} active days`
+                  : undefined
+              }
+              iconClass="text-orange-500"
+            />
+            <DetailStat
+              icon={CalendarDays}
+              label="Time in motion"
+              value={
+                planned
+                  ? "Not started"
+                  : stats
+                    ? `${stats.pace.days_elapsed} days`
+                    : "–"
+              }
+              note={planned ? undefined : `Started ${formattedStartDate}`}
+              iconClass="text-sky-500"
+            />
+            {formattedTargetDate && (
+              <DetailStat
+                icon={Flag}
+                label="Target date"
+                value={formattedTargetDate}
+                iconClass="text-(--journey-accent)"
+              />
+            )}
+          </dl>
 
-            <div className="mt-6 space-y-0">
-              {progressHistory && progressHistory.length > 0 ? (
-                progressHistory.slice(0, 6).map((e) => (
-                  <div
-                    key={e.id}
-                    className="flex items-start gap-3 border-b border-border/50 py-3.5 first:pt-0 last:border-0 last:pb-0"
-                  >
-                    <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-emerald-500/20 bg-emerald-500/10">
-                      <TrendingUp className="h-3.5 w-3.5 text-emerald-500" />
-                    </div>
+          <JourneyRewards
+            key={journey.id}
+            journeyId={journey.id}
+            archived={journey.is_archived}
+          />
+        </header>
 
-                    <div className="min-w-0 flex-1">
-                      <div className="text-[13px] font-semibold">
-                        +{formatValue(e.value ?? 0)}
-                        {journey.unit ? ` ${journey.unit}` : ""}
-                      </div>
+        <JourneyPath
+          key={`journey-path-${journey.id}`}
+          sectionRef={questlineRef}
+          journey={journey}
+          logging={logOpen}
+          busy={completeMilestone.isPending || lifecyclePending}
+          onLogStep={(milestoneId, trigger) => {
+            if (journey.is_milestone_based && milestoneId !== undefined) {
+              handleCompleteMilestone(milestoneId);
+              return;
+            }
+            logTriggerRef.current = trigger;
+            setLogMilestoneId(milestoneId);
+            setLogOpen(true);
+          }}
+        />
 
-                      <div className="truncate text-[11px] text-muted-foreground">
-                        {e.note ?? "Progress update"}
-                      </div>
-                    </div>
+        <JourneyActivityCalendar
+          key={journey.id}
+          journey={journey}
+          milestones={milestones}
+        />
 
-                    <div className="flex shrink-0 items-center gap-1">
-                      <time className="text-[11px] text-muted-foreground">
-                        {new Date(e.occurred_at).toLocaleDateString(undefined, {
-                          month: "short",
-                          day: "numeric",
-                        })}
-                      </time>
+        <JourneyAchievementTrail journeyId={journey.id} />
 
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="h-6 w-6 rounded-md text-muted-foreground hover:text-destructive"
-                        aria-label="Delete event"
-                        onClick={() =>
-                          deleteProgressEvent.mutate(
-                            { eventId: e.id, journeyId: journey.id },
-                            {
-                              onSuccess: () => toast.success("Entry deleted"),
-                              onError: () =>
-                                toast.error("Failed to delete entry"),
-                            },
-                          )
-                        }
-                      >
-                        <Trash2 className="h-3 w-3" />
-                      </Button>
-                    </div>
-                  </div>
-                ))
-              ) : (
-                <div className="rounded-lg border border-border/60 bg-background/20 p-4 text-xs text-muted-foreground">
-                  No progress recorded yet.
-                </div>
-              )}
-            </div>
-          </div>
-        </section>
-
-        <div className="flex items-center gap-2 rounded-xl border border-border/60 bg-card/50 px-4 py-3 text-[12px] text-muted-foreground">
-          <Target className="h-4 w-4 shrink-0 text-violet-500" />
-          <span>
-            Keep the journey visible, make the next step small, and keep moving.
-          </span>
-        </div>
+        <ConnectedJourneys journeyId={journey.id} runs={runs} />
       </div>
 
       <ProgressDialog
         open={logOpen}
-        onOpenChange={setLogOpen}
-        journeyId={journey.id}
+        onOpenChange={(open) => {
+          if (!open) setLogMilestoneId(undefined);
+          setLogOpen(open);
+        }}
+        journey={journey}
+        initialMilestoneId={logMilestoneId}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          const trigger = logTriggerRef.current;
+          const target =
+            trigger?.isConnected && !trigger.disabled
+              ? trigger
+              : questlineRef.current;
+          target?.focus({ preventScroll: true });
+        }}
       />
 
-      <Dialog open={editOpen} onOpenChange={setEditOpen}>
-        <DialogContent className="rounded-xl border-border/70 bg-card shadow-lg">
-          <DialogHeader>
-            <DialogTitle className="text-base">Edit journey</DialogTitle>
-            <DialogDescription className="text-xs leading-relaxed">
-              Refine the name and purpose of this journey.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-4 pt-1">
-            <Input
-              value={editName}
-              onChange={(e) => setEditName(e.target.value)}
-              className="h-10 rounded-lg border-border/70 bg-background/50 text-xs"
-              placeholder="Journey name"
-            />
-
-            <Textarea
-              value={editDescription}
-              onChange={(e) => setEditDescription(e.target.value)}
-              className="min-h-28 rounded-lg border-border/70 bg-background/50 text-xs"
-              placeholder="Description"
-            />
-
-            <div className="flex justify-end gap-2">
-              <Button
-                variant="outline"
-                onClick={() => setEditOpen(false)}
-                className="h-8 rounded-lg text-[11px]"
-              >
-                Cancel
-              </Button>
-
-              <Button
-                onClick={saveEdit}
-                disabled={updateJourney.isPending}
-                className="h-8 rounded-lg text-[11px]"
-              >
-                {updateJourney.isPending ? "Saving…" : "Save changes"}
-              </Button>
-            </div>
-          </div>
-        </DialogContent>
-      </Dialog>
+      {editor && (
+        <JourneyEditor
+          key={journey.id}
+          journey={journey}
+          milestones={milestones}
+          currentValue={currentValue}
+          initialCheckpoint={editor.checkpointId}
+          onClose={() => setEditor(undefined)}
+          onRestoreFocus={() => {
+            const trigger = editTriggerRef.current?.isConnected
+              ? editTriggerRef.current
+              : journeyOptionsRef.current;
+            trigger?.focus({ preventScroll: true });
+          }}
+        />
+      )}
     </AppShell>
   );
 }
 
-function DetailStatCard({
+function ConnectedJourneys({
+  journeyId,
+  runs,
+}: {
+  journeyId: number;
+  runs: ReturnType<typeof useConnectedJourneys>;
+}) {
+  if (!runs.data || runs.data.length < 2) return null;
+
+  const runCardClass =
+    "flex min-w-0 items-center gap-3 rounded-2xl border px-3 py-2.5 sm:px-4";
+
+  return (
+    <section
+      aria-labelledby="connected-journeys-heading"
+      className="min-w-0 rounded-3xl border border-border/70 bg-card/80 p-4 shadow-sm md:p-6"
+    >
+      <div className="mb-4 flex items-center gap-3">
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-2xl border border-(--journey-accent)/25 bg-(--journey-accent)/10">
+          <Repeat2
+            aria-hidden="true"
+            className="size-4 text-(--journey-accent)"
+          />
+        </span>
+        <div>
+          <h2
+            id="connected-journeys-heading"
+            className="text-base font-bold tracking-tight md:text-lg"
+          >
+            Return trail
+          </h2>
+          <p className="text-xs text-muted-foreground">
+            Revisit earlier runs and see where each one stands.
+          </p>
+        </div>
+      </div>
+
+      <ol className="grid gap-2.5 sm:grid-cols-2">
+        {runs.data.map((run) => {
+          const current = run.id === journeyId;
+          const RunIcon = resolveJourneyIcon(run.category, run.tracking_method);
+          const content = (
+            <>
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-xl border border-(--journey-accent)/20 bg-card/80">
+                <RunIcon
+                  aria-hidden="true"
+                  className="size-4 text-(--journey-accent)"
+                />
+              </span>
+              <div className="min-w-0 flex-1">
+                <span className="block text-sm font-semibold wrap-anywhere">
+                  {run.name}
+                </span>
+                <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                  {run.run_number != null && (
+                    <span className="font-medium tabular-nums">
+                      Run {run.run_number}
+                    </span>
+                  )}
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "size-1.5 rounded-full",
+                        run.is_completed
+                          ? "bg-status-success"
+                          : run.is_active
+                            ? "bg-(--journey-accent)"
+                            : run.is_paused
+                              ? "bg-status-warning"
+                              : "bg-muted-foreground",
+                      )}
+                    />
+                    {run.status === "planned" ? (
+                      "On deck"
+                    ) : (
+                      <span className="capitalize">{run.status}</span>
+                    )}
+                  </span>
+                  {current && <span>· You’re here</span>}
+                </span>
+              </div>
+            </>
+          );
+
+          return (
+            <li key={run.id} className="min-w-0">
+              {current ? (
+                <div
+                  aria-current="page"
+                  className={cn(
+                    runCardClass,
+                    "h-full border-(--journey-accent)/35 bg-(--journey-accent)/10",
+                  )}
+                >
+                  {content}
+                </div>
+              ) : (
+                <Link
+                  to="/stride/journeys/$journeyId"
+                  params={{ journeyId: String(run.id) }}
+                  className={cn(
+                    runCardClass,
+                    "group h-full border-border/70 bg-card/70 transition-colors hover:border-(--journey-accent)/35 hover:bg-(--journey-accent)/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+                  )}
+                >
+                  {content}
+                  <ChevronRight
+                    aria-hidden="true"
+                    className="size-4 shrink-0 text-muted-foreground group-hover:text-foreground"
+                  />
+                </Link>
+              )}
+            </li>
+          );
+        })}
+      </ol>
+
+      {runs.isError && (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <p role="alert" className="text-xs text-destructive">
+            The latest runs couldn’t be loaded.
+          </p>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={runs.isFetching}
+            onClick={() => void runs.refetch()}
+          >
+            Retry
+          </Button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function DetailStat({
   icon: Icon,
   label,
   value,
   note,
   iconClass,
-  iconBgClass,
-  borderClass,
 }: {
   icon: typeof Flame;
   label: string;
   value: string;
-  note: string;
+  note?: string | undefined;
   iconClass: string;
-  iconBgClass: string;
-  borderClass: string;
 }) {
   return (
-    <div
-      className={`overflow-hidden rounded-xl border ${borderClass} bg-card/80 p-5 shadow-sm backdrop-blur-sm md:p-6`}
-    >
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
-            {label}
-          </p>
-          <h2 className="mt-1 text-xl font-bold tracking-tight">{value}</h2>
-        </div>
-
-        <div
-          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${iconBgClass}`}
-        >
-          <Icon className={`h-4 w-4 ${iconClass}`} />
-        </div>
-      </div>
-
-      <p className="mt-4 text-[12px] leading-relaxed text-muted-foreground">
-        {note}
-      </p>
+    <div className="min-w-0">
+      <dt className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
+        <Icon
+          aria-hidden="true"
+          className={cn("size-3.5 shrink-0", iconClass)}
+        />
+        {label}
+      </dt>
+      <dd className="mt-1 text-sm font-bold tabular-nums">{value}</dd>
+      {note && <dd className="mt-0.5 text-xs text-muted-foreground">{note}</dd>}
     </div>
   );
 }

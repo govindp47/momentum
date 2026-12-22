@@ -9,7 +9,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from momentum.stride.domain.models import Journey, ProgressEvent
+from momentum.stride.domain.catalog_criteria import CatalogCriterion
+from momentum.stride.domain.models import AchievementDefinition, Journey, ProgressEvent
+from momentum.stride.repositories.achievement_repository import AchievementRepository
 from momentum.stride.repositories.journey_repository import JourneyRepository
 from momentum.stride.repositories.milestone_repository import MilestoneRepository
 from momentum.stride.repositories.progress_repository import ProgressRepository
@@ -36,10 +38,12 @@ class ExportService:
         journey_repo: JourneyRepository,
         milestone_repo: MilestoneRepository,
         progress_repo: ProgressRepository,
+        achievement_repo: AchievementRepository | None = None,
     ) -> None:
         self._journeys = journey_repo
         self._milestones = milestone_repo
         self._progress = progress_repo
+        self._achievements = achievement_repo
 
     def export_json(
         self,
@@ -59,14 +63,27 @@ class ExportService:
             ExportResult describing the exported data.
         """
         journeys = self._select_journeys(journey)
+        records = []
+        version = 2
+        for item in journeys:
+            definitions = (
+                self._achievements.list_for_journey(item.id)
+                if self._achievements is not None
+                else []
+            )
+            if any(
+                isinstance(definition.criterion, CatalogCriterion) for definition in definitions
+            ):
+                version = 3
+            records.append(self._serialize_journey(item, definitions))
 
         payload = {
             "format": "stride",
-            "version": 1,
+            "version": version,
             "exported_at": datetime.now().isoformat(
                 timespec="seconds",
             ),
-            "journeys": [self._serialize_journey(item) for item in journeys],
+            "journeys": records,
         }
 
         content = json.dumps(
@@ -144,6 +161,7 @@ class ExportService:
     def _serialize_journey(
         self,
         journey: Journey,
+        achievements: list[AchievementDefinition],
     ) -> dict[str, object]:
         """Build the stable JSON representation of one journey."""
         milestones = self._milestones.list_for_journey(
@@ -152,12 +170,12 @@ class ExportService:
         events = self._progress.list_for_journey(
             journey.id,
         )
-
         return {
             "journey": {
                 "id": journey.id,
                 "name": journey.name,
                 "description": journey.description,
+                "category": journey.category.value,
                 "tracking_method": journey.tracking_method.value,
                 "target_value": journey.target_value,
                 "unit": journey.unit,
@@ -168,7 +186,36 @@ class ExportService:
                 ),
                 "created_at": journey.created_at.isoformat(),
                 "updated_at": journey.updated_at.isoformat(),
+                "quick_add_values": list(journey.quick_add_values),
+                "chapter_mode": (
+                    journey.chapter_mode.value if journey.chapter_mode is not None else None
+                ),
+                "chapter_blueprint": journey.chapter_blueprint,
             },
+            "achievements": [
+                {
+                    "id": achievement.id,
+                    "journey_id": achievement.journey_id,
+                    "title": achievement.title,
+                    "description": achievement.description,
+                    **(
+                        {
+                            "criteria": achievement.criterion.criteria,
+                            "criterion_version": 2,
+                            "chapter_ids": list(achievement.criterion.chapter_ids),
+                        }
+                        if isinstance(achievement.criterion, CatalogCriterion)
+                        else {
+                            "condition": achievement.criterion.kind.value,
+                            "threshold": achievement.criterion.threshold,
+                        }
+                    ),
+                    "stone": achievement.stone.value,
+                    "position": achievement.position,
+                    "created_at": achievement.created_at.isoformat(),
+                }
+                for achievement in achievements
+            ],
             "milestones": [
                 {
                     "id": milestone.id,

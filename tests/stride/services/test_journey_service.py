@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import date
+from datetime import UTC, date, datetime
 
 import pytest
 
+from momentum.app.context import AppContext
+from momentum.config import AppConfig
 from momentum.storage.database import Database
 from momentum.stride.domain.enums import JourneyStatus, TrackingMethod
 from momentum.stride.domain.errors import (
@@ -18,20 +20,13 @@ from momentum.stride.domain.errors import (
     JourneyNotFound,
     ValidationError,
 )
+from momentum.stride.repositories.journey_pause_repository import JourneyPauseRepository
 from momentum.stride.repositories.journey_repository import JourneyRepository
-from momentum.stride.repositories.milestone_repository import MilestoneRepository
 from momentum.stride.services.journey_service import JourneyService
 
 
 def _service(db: Database) -> JourneyService:
-    """Create a JourneyService using the application's database abstraction."""
-    connection = db.conn
-
-    return JourneyService(
-        JourneyRepository(connection),
-        MilestoneRepository(connection),
-        db.transaction,
-    )
+    return AppContext(AppConfig(db.db_path.parent, db.db_path), db).stride_journey_service
 
 
 class TestJourneyServiceCreate:
@@ -46,7 +41,7 @@ class TestJourneyServiceCreate:
         )
 
         assert journey.name == "Run 1000 km"
-        assert journey.status == JourneyStatus.ACTIVE
+        assert journey.status == JourneyStatus.PLANNED
         assert journey.tracking_method == TrackingMethod.QUANTITY
         assert journey.target_value == 1000.0
         assert journey.unit == "km"
@@ -145,18 +140,13 @@ class TestJourneyServiceCreate:
         db: Database,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        journey_repo = JourneyRepository(db.conn)
-        service = JourneyService(
-            journey_repo,
-            MilestoneRepository(db.conn),
-            db.transaction,
-        )
+        service = _service(db)
         service.create_journey(
             name="Unique",
             tracking_method=TrackingMethod.COUNT,
             target_value=10,
         )
-        monkeypatch.setattr(journey_repo, "find_by_name", lambda _name: None)
+        monkeypatch.setattr(JourneyRepository, "find_by_name", lambda _self, _name: None)
 
         with pytest.raises(DuplicateJourneyName) as captured:
             service.create_journey(
@@ -220,142 +210,78 @@ class TestJourneyServiceCreate:
 
 
 class TestJourneyServiceLifecycle:
-    def test_pause_active_journey(self, db: Database) -> None:
-        service = _service(db)
-
+    def test_start_records_actual_day_and_is_single_use(self, db: Database) -> None:
+        stamp = datetime(2026, 3, 4, 14, tzinfo=UTC)
+        context = AppContext(
+            AppConfig(db.db_path.parent, db.db_path), db, stride_clock=lambda: stamp
+        )
+        service = context.stride_journey_service
         journey = service.create_journey(
-            name="J",
+            name="Morning Practice",
             tracking_method=TrackingMethod.COUNT,
             target_value=10,
+            start_date=date(2026, 3, 1),
+            target_date=date(2026, 3, 2),
         )
+        assert journey.status == JourneyStatus.PLANNED
+        assert journey.started_at is None
+        started = service.start(journey.id)
+        assert started.status == JourneyStatus.ACTIVE
+        assert started.started_at == stamp
+        assert started.start_date == stamp.date()
+        assert started.target_date == date(2026, 3, 2)
+        with pytest.raises(InvalidLifecycleTransition):
+            service.start(journey.id)
 
-        updated = service.pause(journey.name)
-
-        assert updated.status == JourneyStatus.PAUSED
-
-    def test_resume_paused_journey(self, db: Database) -> None:
-        service = _service(db)
-
+    def test_repeated_pause_intervals_write_atomically(self, db: Database) -> None:
+        now = [datetime(2026, 4, 1, 8, tzinfo=UTC)]
+        context = AppContext(
+            AppConfig(db.db_path.parent, db.db_path), db, stride_clock=lambda: now[0]
+        )
+        service = context.stride_journey_service
+        pauses = JourneyPauseRepository(db.conn)
         journey = service.create_journey(
-            name="J",
-            tracking_method=TrackingMethod.COUNT,
-            target_value=10,
+            name="J", tracking_method=TrackingMethod.COUNT, target_value=10
         )
+        service.start(journey.id)
 
-        service.pause(journey.name)
-        updated = service.resume(journey.name)
+        db.conn.execute(
+            """CREATE TEMP TRIGGER fail_pause_status BEFORE UPDATE OF status ON journeys
+               WHEN NEW.status = 'paused' BEGIN SELECT RAISE(ABORT, 'injected'); END"""
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="injected"):
+            service.pause(journey.id)
+        assert service.get_journey(journey.id).is_active
+        assert pauses.list_for_journey(journey.id) == []
+        db.conn.execute("DROP TRIGGER fail_pause_status")
 
-        assert updated.status == JourneyStatus.ACTIVE
+        for start, end in ((2, 5), (6, 15)):
+            now[0] = datetime(2026, 4, start, 10, tzinfo=UTC)
+            assert service.pause(journey.id).is_paused
+            with pytest.raises(InvalidLifecycleTransition):
+                service.pause(journey.id)
+            now[0] = datetime(2026, 4, end, 10, tzinfo=UTC)
+            assert service.resume(journey.id).is_active
+        recorded = pauses.list_for_journey(journey.id)
+        assert [
+            (p.paused_at.day, p.resumed_at.day if p.resumed_at else None) for p in recorded
+        ] == [(2, 5), (6, 15)]
 
-    def test_complete_active_journey(self, db: Database) -> None:
-        service = _service(db)
-
+    def test_completed_journey_cannot_be_paused_or_manually_reopened(
+        self, context: AppContext
+    ) -> None:
+        service = context.stride_journey_service
         journey = service.create_journey(
-            name="J",
-            tracking_method=TrackingMethod.COUNT,
-            target_value=10,
+            name="J", tracking_method=TrackingMethod.COUNT, target_value=1
         )
-
-        updated = service.complete(journey.name)
-
-        assert updated.status == JourneyStatus.COMPLETED
-
-    def test_archive_active_journey(self, db: Database) -> None:
-        service = _service(db)
-
-        journey = service.create_journey(
-            name="J",
-            tracking_method=TrackingMethod.COUNT,
-            target_value=10,
-        )
-
-        updated = service.archive(journey.name)
-
-        assert updated.status == JourneyStatus.ARCHIVED
-
-    def test_pause_then_archive(self, db: Database) -> None:
-        service = _service(db)
-
-        journey = service.create_journey(
-            name="J",
-            tracking_method=TrackingMethod.COUNT,
-            target_value=10,
-        )
-
-        service.pause(journey.name)
-        updated = service.archive(journey.name)
-
-        assert updated.status == JourneyStatus.ARCHIVED
-
-    def test_complete_then_reopen(self, db: Database) -> None:
-        service = _service(db)
-
-        journey = service.create_journey(
-            name="J",
-            tracking_method=TrackingMethod.COUNT,
-            target_value=10,
-        )
-
-        service.complete(journey.name)
-        updated = service.reopen(journey.name)
-
-        assert updated.status == JourneyStatus.ACTIVE
-
-    def test_complete_then_archive(self, db: Database) -> None:
-        service = _service(db)
-
-        journey = service.create_journey(
-            name="J",
-            tracking_method=TrackingMethod.COUNT,
-            target_value=10,
-        )
-
-        service.complete(journey.name)
-        updated = service.archive(journey.name)
-
-        assert updated.status == JourneyStatus.ARCHIVED
-
-    def test_archived_journey_is_terminal(self, db: Database) -> None:
-        service = _service(db)
-
-        journey = service.create_journey(
-            name="J",
-            tracking_method=TrackingMethod.COUNT,
-            target_value=10,
-        )
-
-        service.archive(journey.name)
+        service.start(journey.id)
+        context.stride_progress_service.log_progress(journey.id)
+        assert service.get_journey(journey.id).is_completed
 
         with pytest.raises(InvalidLifecycleTransition):
-            service.resume(journey.name)
-
-    def test_paused_journey_cannot_be_completed(self, db: Database) -> None:
-        service = _service(db)
-
-        journey = service.create_journey(
-            name="J",
-            tracking_method=TrackingMethod.COUNT,
-            target_value=10,
-        )
-
-        service.pause(journey.name)
-
+            service.pause(journey.id)
         with pytest.raises(InvalidLifecycleTransition):
-            service.complete(journey.name)
-
-    def test_completed_journey_cannot_be_paused(self, db: Database) -> None:
-        service = _service(db)
-
-        journey = service.create_journey(
-            name="J",
-            tracking_method=TrackingMethod.COUNT,
-            target_value=10,
-        )
-
-        service.complete(journey.name)
-
-        with pytest.raises(InvalidLifecycleTransition):
-            service.pause(journey.name)
+            service.reopen(journey.id)
 
     def test_get_journey_by_name(self, db: Database) -> None:
         service = _service(db)
@@ -459,6 +385,7 @@ class TestJourneyServiceEdit:
             target_value=10,
         )
 
+        service.start(journey.id)
         service.archive(journey.name)
 
         with pytest.raises(JourneyArchived):

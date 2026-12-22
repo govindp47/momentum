@@ -44,7 +44,7 @@ class TestJourneyCreateCLI:
 
         result = runner.invoke(
             app,
-            ["stride", "journey", "list"],
+            ["stride", "journey", "list", "--status", "planned"],
         )
 
         assert result.exit_code == 0, result.output
@@ -239,6 +239,8 @@ class TestJourneyLifecycleCLI:
         )
 
         assert create.exit_code == 0, create.output
+        started = runner.invoke(app, ["stride", "journey", "start", "Gym"])
+        assert started.exit_code == 0, started.output
 
         result = runner.invoke(
             app,
@@ -283,6 +285,8 @@ class TestJourneyLifecycleCLI:
         )
 
         assert create.exit_code == 0, create.output
+        started = runner.invoke(app, ["stride", "journey", "start", "Old Journey"])
+        assert started.exit_code == 0, started.output
 
         result = runner.invoke(
             app,
@@ -314,6 +318,8 @@ class TestJourneyLifecycleCLI:
         )
 
         assert create.exit_code == 0, create.output
+        started = runner.invoke(app, ["stride", "journey", "start", "Archived"])
+        assert started.exit_code == 0, started.output
 
         archive = runner.invoke(
             app,
@@ -382,6 +388,8 @@ class TestDashboardCLI:
         )
 
         assert create.exit_code == 0, create.output
+        started = runner.invoke(app, ["stride", "journey", "start", "My Run"])
+        assert started.exit_code == 0, started.output
 
         result = runner.invoke(
             app,
@@ -410,6 +418,8 @@ class TestDashboardCLI:
         )
 
         assert create.exit_code == 0, create.output
+        started = runner.invoke(app, ["stride", "journey", "start", "Archived Run"])
+        assert started.exit_code == 0, started.output
 
         archive = runner.invoke(
             app,

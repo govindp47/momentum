@@ -17,6 +17,7 @@ from momentum.ledger.services.task_service import TaskService as LedgerTaskServi
 from momentum.ledger.services.tracking_service import (
     TrackingService as LedgerTrackingService,
 )
+from momentum.moments.services.moments_service import MomentsService
 from momentum.observability.service import BackendTelemetryService
 from momentum.stride.services.achievement_service import AchievementService
 from momentum.stride.services.export_service import ExportService
@@ -92,6 +93,10 @@ def get_ledger_stats_service(
 ) -> LedgerStatsService:
     """Return the LifeLedger statistics service."""
     return context.ledger_stats_service
+
+
+def get_moments_service(context: Annotated[AppContext, Depends(get_app_context)]) -> MomentsService:
+    return context.moments_service
 
 
 def get_stride_journey_service(

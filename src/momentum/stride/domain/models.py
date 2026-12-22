@@ -5,8 +5,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime
 
+from momentum.stride.domain.achievement_evaluation import AchievementProgress, ThresholdCriterion
+from momentum.stride.domain.catalog_criteria import CatalogCriterion, Criteria
 from momentum.stride.domain.enums import (
+    AchievementCondition,
+    AchievementStone,
+    CountChapterMode,
     EventType,
+    JourneyCategory,
     JourneyStatus,
     MilestoneStatus,
     TrackingMethod,
@@ -30,6 +36,23 @@ class Journey:
     target_date: date | None
     created_at: datetime
     updated_at: datetime
+    archived_from_status: JourneyStatus | None = None
+    category: JourneyCategory = JourneyCategory.CREATIVE_PROJECTS
+    quick_add_values: tuple[float, ...] = ()
+    chapter_mode: CountChapterMode | None = None
+    chapter_blueprint: str | None = None
+    boost_policy_version: int = 1
+    historical_goal_met: bool = False
+    completed_at: datetime | None = None
+    completion_event_id: int | None = None
+    started_at: datetime | None = None
+    restart_group_id: int | None = None
+    run_number: int | None = None
+
+    @property
+    def run_group_id(self) -> int:
+        """Identify the lineage consistently for original and restarted journeys."""
+        return self.restart_group_id or self.id
 
     @property
     def is_active(self) -> bool:
@@ -91,6 +114,7 @@ class Milestone:
     status: MilestoneStatus
     created_at: datetime
     completed_at: datetime | None
+    historical_completion: bool = False
 
     @property
     def is_completed(self) -> bool:
@@ -122,6 +146,7 @@ class ProgressEvent:
     occurred_at: datetime
     note: str | None
     created_at: datetime
+    historical_chapter_reward: bool = False
 
 
 # ── Derived data structures ───────────────────────────────────────────────────
@@ -202,8 +227,55 @@ class Achievement:
     journey_id: int | None
     journey_name: str | None
     unlocked_at: datetime | None = None
+    stone: AchievementStone = AchievementStone.LODESTAR
+    condition: AchievementCondition | None = None
+    threshold: float | None = None
 
     @property
     def is_unlocked(self) -> bool:
         """Return True when the achievement has been unlocked."""
         return self.unlocked_at is not None
+
+
+@dataclass(frozen=True, slots=True)
+class AchievementDefinition:
+    """A user-configured achievement belonging to one journey."""
+
+    id: int
+    journey_id: int
+    title: str
+    description: str
+    criterion: ThresholdCriterion | CatalogCriterion
+    stone: AchievementStone
+    position: int
+    created_at: datetime
+    progress: AchievementProgress
+    historical_completed_at: datetime | None
+    moment_transaction_id: int | None
+
+    @property
+    def condition(self) -> AchievementCondition | None:
+        return self.criterion.kind if isinstance(self.criterion, ThresholdCriterion) else None
+
+    @property
+    def threshold(self) -> float | None:
+        return self.criterion.threshold if isinstance(self.criterion, ThresholdCriterion) else None
+
+
+@dataclass(frozen=True, slots=True)
+class AchievementDraft:
+    """Validated achievement configuration supplied when creating a journey."""
+
+    title: str
+    description: str
+    condition: AchievementCondition
+    threshold: float
+    stone: AchievementStone
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogAchievementDraft:
+    title: str
+    description: str
+    stone: AchievementStone
+    criteria: Criteria

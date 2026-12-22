@@ -1,13 +1,28 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { addDays, subYears } from "date-fns";
 import {
   CalendarDays,
-  Edit3,
-  History as HistoryIcon,
-  Trash2,
+  Footprints,
+  History,
+  type LucideIcon,
 } from "lucide-react";
-import { useState } from "react";
-import { toast } from "sonner";
-import { AppShell, PageIntro } from "@/components/app-shell";
+import { useMemo, useState, type ReactNode } from "react";
+import { AppShell } from "@/components/app-shell";
+import { StridePageIntro } from "@/components/stride/stride-page-intro";
+import { APPLICATION_IDENTITIES } from "@/components/application-identity";
+import { ActivityGrid } from "@/components/stride/journey-activity-calendar";
+import {
+  buildActivity,
+  type ActivityEntry,
+} from "@/components/stride/stride-activity-model";
+import {
+  ActivityRewards,
+  StrideActivityTrail,
+} from "@/components/stride/stride-activity-trail";
+import {
+  StrideDateRangeControl,
+  type DateRange,
+} from "@/components/stride/stride-date-range-control";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -16,375 +31,376 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import { Skeleton } from "@/components/ui/skeleton";
-import { EmptyState } from "@/components/stride/page-header";
-import { resolveJourneyIcon } from "@/components/stride/icons";
-import { formatValue } from "@/components/stride/journey-card";
+import { useStrideMomentPostings } from "@/hooks/queries/use-moments";
 import {
-  useJourneys,
-  useProgressHistory,
-  useUpdateProgressEvent,
-  useDeleteProgressEvent,
+  formatLocalDate,
+  useActivityAchievementDetails,
+  useStrideActivityHistory,
 } from "@/hooks/queries/use-stride";
-import type { ProgressEventResponse } from "@/types/stride";
+import { cn } from "@/lib/utils";
+
+const strideTheme = APPLICATION_IDENTITIES.stride.theme;
 
 export const Route = createFileRoute("/stride/history")({
   head: () => ({
     meta: [
-      { title: "History — Stride" },
+      { title: "Activity — Stride" },
       {
         name: "description",
-        content: "Review and edit your complete Stride progress history.",
+        content:
+          "See progress, milestones, and rewards across your Stride journeys.",
       },
     ],
   }),
-  component: StrideHistoryPage,
+  component: StrideActivityPage,
 });
 
-function StrideHistoryPage() {
-  const [filterJourneyId, setFilterJourneyId] = useState<string>("all");
-  const [editing, setEditing] = useState<ProgressEventResponse | null>(null);
-  const [editAmount, setEditAmount] = useState("");
-  const [editNote, setEditNote] = useState("");
-
-  const { data: journeys } = useJourneys();
-
-  const selectedId =
-    filterJourneyId !== "all" ? parseInt(filterJourneyId, 10) : undefined;
-
-  const { data: progressEvents, isLoading } = useProgressHistory(
-    selectedId ?? 0,
-    { limit: 200 },
+function StrideActivityPage() {
+  const [range, setRange] = useState<DateRange>({ kind: "30" });
+  const today = new Date();
+  const end = formatLocalDate(today);
+  const bounds =
+    range.kind === "custom"
+      ? range
+      : {
+          start: formatLocalDate(
+            range.kind === "year"
+              ? addDays(subYears(today, 1), 1)
+              : addDays(today, 1 - Number(range.kind)),
+          ),
+          end,
+        };
+  const history = useStrideActivityHistory();
+  const moments = useStrideMomentPostings();
+  const details = useActivityAchievementDetails(
+    history.data?.journeys.map(({ journey }) => journey.id) ?? [],
   );
-
-  const { data: allJourneyProgress, isLoading: allLoading } = useAllProgress(
-    filterJourneyId === "all" ? (journeys?.map((j) => j.id) ?? []) : [],
+  const pending = history.isPending || details.pending || moments.isPending;
+  const rewardErrors = [
+    ...details.errors,
+    ...(!moments.data && moments.isError ? [moments] : []),
+  ];
+  const data = useMemo(
+    () =>
+      history.data && !pending
+        ? buildActivity(history.data, details.data, moments.data ?? [])
+        : undefined,
+    [history.data, details.data, moments.data, pending],
   );
-
-  const updateEvent = useUpdateProgressEvent();
-  const deleteEvent = useDeleteProgressEvent();
-
-  const events =
-    filterJourneyId === "all" ? allJourneyProgress : (progressEvents ?? []);
-
-  const openEdit = (event: ProgressEventResponse) => {
-    setEditing(event);
-    setEditAmount(String(event.value ?? ""));
-    setEditNote(event.note ?? "");
-  };
-
-  const saveEdit = () => {
-    if (!editing) return;
-
-    updateEvent.mutate(
-      {
-        eventId: editing.id,
-        journeyId: editing.journey_id,
-        payload: {
-          value: Number(editAmount) || null,
-          note: editNote.trim() || null,
-        },
-      },
-      {
-        onSuccess: () => {
-          setEditing(null);
-          toast.success("Progress entry updated");
-        },
-        onError: () => toast.error("Failed to update entry"),
-      },
+  const days =
+    data &&
+    Array.from(data).filter(
+      ([day]) => day >= bounds.start && day <= bounds.end,
     );
-  };
-
-  const handleDelete = (event: ProgressEventResponse) => {
-    deleteEvent.mutate(
-      { eventId: event.id, journeyId: event.journey_id },
-      {
-        onSuccess: () => toast.success("Entry deleted"),
-        onError: () => toast.error("Failed to delete entry"),
-      },
-    );
-  };
+  const totals = days?.reduce(
+    (total, [, activities]) => {
+      total.count += activities.length;
+      for (const activity of activities) {
+        total.achievements += activity.achievements;
+        total.moments += activity.moments;
+      }
+      return total;
+    },
+    { count: 0, achievements: 0, moments: 0 },
+  );
+  const historyFailed = !history.data && history.isError;
 
   return (
     <AppShell subApp="stride">
-      <div className="mx-auto w-full max-w-5xl animate-fade-up space-y-7 pb-12 md:space-y-8">
-        <PageIntro
+      <div className="mx-auto w-full min-w-0 max-w-5xl animate-fade-up space-y-7 pb-12 md:space-y-8">
+        <StridePageIntro
+          icon={History}
           eyebrow="LOOKING BACK"
           title="See the path you’ve taken."
           description="Every recorded step becomes part of the story."
         />
 
-        <div className="flex justify-end">
-          <div className="flex w-full items-center gap-2 rounded-xl border border-border/70 bg-card/80 p-1.5 shadow-sm backdrop-blur-sm sm:w-auto">
-            <HistoryIcon className="ml-2 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-            <Select value={filterJourneyId} onValueChange={setFilterJourneyId}>
-              <SelectTrigger
-                className="h-8 w-full border-0 bg-transparent px-2 text-xs font-medium shadow-none focus:ring-0 sm:w-48"
-                id="history-filter"
-              >
-                <SelectValue placeholder="Select journey" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All journeys</SelectItem>
-                {(journeys ?? []).map((journey) => (
-                  <SelectItem key={journey.id} value={String(journey.id)}>
-                    {journey.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-
-        {isLoading || allLoading ? (
-          <HistorySkeleton />
-        ) : events.length > 0 ? (
-          <EventList
-            events={events}
-            journeys={journeys ?? []}
-            onEdit={openEdit}
-            onDelete={handleDelete}
+        {historyFailed ? (
+          <ActivityRetry
+            message="Could not load Stride activity."
+            disabled={history.isFetching}
+            onRetry={() => void history.refetch()}
           />
-        ) : (
-          <div className="rounded-xl border border-border/70 bg-card/80 p-6 shadow-sm backdrop-blur-sm">
-            <EmptyState
-              icon={<HistoryIcon size={20} />}
-              title="No progress yet"
-              body="Your recorded steps will appear here in chronological order."
-            />
-          </div>
-        )}
-      </div>
+        ) : rewardErrors.length > 0 && !pending ? (
+          <ActivityRetry
+            message="Some achievements and Moments are unavailable."
+            disabled={rewardErrors.every((query) => query.isFetching)}
+            onRetry={() => {
+              for (const query of rewardErrors) {
+                if (!query.isFetching) void query.refetch();
+              }
+            }}
+          />
+        ) : null}
 
-      <Dialog
-        open={Boolean(editing)}
-        onOpenChange={(open) => !open && setEditing(null)}
-      >
-        <DialogContent className="rounded-xl border-border/70 bg-card shadow-lg">
-          <DialogHeader>
-            <DialogTitle className="text-base">Edit progress entry</DialogTitle>
-            <DialogDescription className="text-xs leading-relaxed">
-              Correct the amount or add more context to this progress update.
-            </DialogDescription>
-          </DialogHeader>
+        <YearInMotion
+          days={data}
+          today={end}
+          loading={!historyFailed && pending}
+        />
 
-          <div className="space-y-3 pt-1">
-            <div className="space-y-1.5">
-              <label
-                htmlFor="edit-progress-amount"
-                className="text-xs font-medium text-muted-foreground"
-              >
-                Amount
-              </label>
-              <Input
-                id="edit-progress-amount"
-                value={editAmount}
-                onChange={(event) => setEditAmount(event.target.value)}
-                inputMode="decimal"
-                className="h-10 rounded-lg border-border/70 bg-background/60 text-sm"
-                placeholder="Amount"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label
-                htmlFor="edit-progress-note"
-                className="text-xs font-medium text-muted-foreground"
-              >
-                Note
-              </label>
-              <Textarea
-                id="edit-progress-note"
-                value={editNote}
-                onChange={(event) => setEditNote(event.target.value)}
-                className="min-h-24 rounded-lg border-border/70 bg-background/60 text-sm"
-                placeholder="Note (optional)"
-              />
-            </div>
-
-            <Button
-              onClick={saveEdit}
-              disabled={updateEvent.isPending}
-              className="h-9 w-full rounded-lg text-xs font-semibold"
+        <section
+          aria-labelledby="trail-log"
+          className="relative isolate min-w-0 overflow-hidden rounded-3xl border border-violet-500/25 bg-card/80 p-3 shadow-sm sm:p-5"
+        >
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 -z-10 bg-[linear-gradient(155deg,color-mix(in_oklab,var(--color-violet-500)_9%,transparent),transparent_38%),radial-gradient(circle,color-mix(in_oklab,var(--color-violet-500)_42%,transparent)_0.8px,transparent_1.3px)] bg-size-[100%_100%,18px_18px] opacity-40 mask-[linear-gradient(black,transparent_12rem)] dark:opacity-25"
+          />
+          <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-3">
+            <ActivityHeading
+              id="trail-log"
+              icon={Footprints}
+              description="Steps, scribbles, and the rewards picked up along the way."
             >
-              {updateEvent.isPending ? "Saving…" : "Save changes"}
-            </Button>
+              Trail log
+            </ActivityHeading>
+            <div className="ml-auto flex max-w-full flex-wrap items-center justify-between gap-x-2.5 gap-y-2 max-sm:w-full sm:justify-end">
+              {totals && (
+                <div
+                  aria-live="polite"
+                  className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5"
+                >
+                  <span className="text-xs font-semibold whitespace-nowrap text-muted-foreground tabular-nums">
+                    {totals.count.toLocaleString()}{" "}
+                    {totals.count === 1 ? "activity" : "activities"}
+                  </span>
+                  <ActivityRewards
+                    achievements={
+                      details.errors.length ? null : totals.achievements
+                    }
+                    moments={rewardErrors.length ? null : totals.moments}
+                    showEmpty
+                  />
+                </div>
+              )}
+              <StrideDateRangeControl
+                id="activity-date-window"
+                label="Activity dates"
+                range={range}
+                setRange={setRange}
+                bounds={bounds}
+                today={end}
+                className="h-9 w-auto min-w-0 max-w-full border-violet-500/25"
+              />
+            </div>
           </div>
-        </DialogContent>
-      </Dialog>
+
+          {days && totals ? (
+            <div className="mt-4 border-t border-violet-500/20 pt-3">
+              {totals.count > 0 ? (
+                <StrideActivityTrail
+                  key={`${bounds.start}/${bounds.end}`}
+                  days={days}
+                  count={totals.count}
+                />
+              ) : (
+                <p className="px-1 text-xs text-muted-foreground">
+                  No activities in this window.
+                </p>
+              )}
+            </div>
+          ) : !historyFailed && pending ? (
+            <div
+              role="status"
+              aria-label="Loading trail log"
+              className="mt-4 space-y-2 border-t border-border/60 pt-4"
+            >
+              <Skeleton className="h-3 w-24 rounded-full" />
+              <Skeleton className="h-15 rounded-2xl" />
+              <Skeleton className="h-15 rounded-2xl" />
+            </div>
+          ) : null}
+        </section>
+      </div>
     </AppShell>
   );
 }
 
-function HistorySkeleton() {
-  return (
-    <div className="space-y-5">
-      {[1, 2, 3].map((group) => (
-        <div key={group} className="space-y-2.5">
-          <Skeleton className="h-3 w-32 rounded-full" />
-
-          {[1, 2].map((item) => (
-            <div
-              key={item}
-              className="flex items-center gap-3 rounded-xl border border-border/70 bg-card/80 p-3.5 shadow-sm backdrop-blur-sm"
-            >
-              <Skeleton className="size-9 shrink-0 rounded-lg" />
-              <div className="min-w-0 flex-1 space-y-2">
-                <Skeleton className="h-3.5 w-40 rounded-full" />
-                <Skeleton className="h-3 w-56 max-w-full rounded-full" />
-              </div>
-              <div className="flex gap-1">
-                <Skeleton className="size-8 rounded-lg" />
-                <Skeleton className="size-8 rounded-lg" />
-              </div>
-            </div>
-          ))}
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function EventList({
-  events,
-  journeys,
-  onEdit,
-  onDelete,
+function YearInMotion({
+  days,
+  today,
+  loading,
 }: {
-  events: ProgressEventResponse[];
-  journeys: import("@/types/stride").JourneyResponse[];
-  onEdit: (event: ProgressEventResponse) => void;
-  onDelete: (event: ProgressEventResponse) => void;
+  days: Map<string, ActivityEntry[]> | undefined;
+  today: string;
+  loading: boolean;
 }) {
-  const sorted = [...events].sort(
-    (a, b) =>
-      new Date(b.occurred_at).getTime() - new Date(a.occurred_at).getTime(),
+  const [selectedYear, setYear] = useState<number>();
+  const years = Array.from(
+    new Set(Array.from(days?.keys() ?? [], (date) => Number(date.slice(0, 4)))),
+  );
+  const year =
+    selectedYear !== undefined && years.includes(selectedYear)
+      ? selectedYear
+      : (years[0] ?? Number(today.slice(0, 4)));
+  const selectedDays = Array.from(days ?? []).filter(
+    ([date]) => Number(date.slice(0, 4)) === year,
   );
 
-  let lastDate = "";
-
   return (
-    <div className="space-y-5">
-      {sorted.map((event) => {
-        const journey = journeys.find(
-          (candidate) => candidate.id === event.journey_id,
-        );
-
-        const Icon = journey
-          ? resolveJourneyIcon(journey.tracking_method)
-          : HistoryIcon;
-
-        const eventDate = new Date(event.occurred_at).toDateString();
-        const showDateLabel = eventDate !== lastDate;
-        lastDate = eventDate;
-
-        return (
-          <div key={event.id}>
-            {showDateLabel && (
-              <div className="mb-2.5 flex items-center gap-2 px-1">
-                <div className="flex size-6 items-center justify-center rounded-md bg-sky-500/10 text-sky-500">
-                  <CalendarDays className="h-3.5 w-3.5" />
-                </div>
-                <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">
-                  {new Date(event.occurred_at).toLocaleDateString(undefined, {
-                    weekday: "long",
-                    month: "long",
-                    day: "numeric",
-                  })}
-                </span>
-              </div>
+    <section
+      aria-labelledby="activity-year-heading"
+      className={cn(
+        "relative isolate min-w-0 overflow-hidden rounded-3xl border bg-card/80 p-3 shadow-sm sm:p-5 [--journey-accent:var(--color-violet-500)] dark:[--journey-accent:var(--color-violet-400)]",
+        strideTheme.border,
+      )}
+    >
+      <div
+        aria-hidden="true"
+        className={cn(
+          "pointer-events-none absolute inset-0 -z-10 bg-linear-to-bl opacity-65 mask-[radial-gradient(ellipse_at_top_right,black,transparent_75%)]",
+          strideTheme.gradient,
+        )}
+      />
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2.5">
+        <ActivityHeading
+          id="activity-year-heading"
+          icon={CalendarDays}
+          description="A year of footprints, with every journey on the same map."
+        >
+          Year in motion
+        </ActivityHeading>
+        <Select
+          value={String(year)}
+          onValueChange={(value) => setYear(Number(value))}
+          disabled={years.length === 0}
+        >
+          <SelectTrigger
+            aria-label="Activity year"
+            className={cn(
+              "h-9 w-20 rounded-2xl bg-card/80 text-xs font-medium shadow-sm",
+              strideTheme.border,
             )}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent className="max-h-[min(16rem,var(--radix-select-content-available-height))] w-20 min-w-0 rounded-2xl">
+            {(years.length > 0 ? years : [year]).map((value) => (
+              <SelectItem
+                key={value}
+                value={String(value)}
+                className="w-auto rounded-xl py-1 text-[11px] data-[state=checked]:bg-accent/80"
+              >
+                {value}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
 
-            <div className="group grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 rounded-xl border border-border/70 bg-card/80 p-3.5 shadow-sm backdrop-blur-sm transition-colors hover:bg-card sm:gap-4 sm:p-4">
-              <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-primary/20 bg-primary/10 text-primary">
-                <Icon className="h-4 w-4" />
-              </div>
-
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                  <span className="text-sm font-semibold tracking-tight">
-                    +{formatValue(event.value ?? 0)}
-                    {journey?.unit ? ` ${journey.unit}` : ""}
-                  </span>
-
-                  {journey && (
-                    <span className="truncate text-xs text-muted-foreground">
-                      {journey.name}
+      {days ? (
+        <ActivityGrid
+          key={year}
+          year={year}
+          today={today}
+          countType="activity"
+          initialDate={selectedDays[0]?.[0]}
+          activity={selectedDays.map(([date, activities]) => ({
+            date,
+            event_count: activities.length,
+          }))}
+          renderDay={(date, count, preview) => (
+            <ul
+              className={cn(
+                "divide-y divide-border/60",
+                preview ? "px-2" : "mt-2 border-t border-border/60",
+              )}
+            >
+              {days
+                .get(date)
+                ?.slice(0, preview ? 3 : count)
+                .map((entry) => (
+                  <li
+                    key={entry.id}
+                    className="flex flex-wrap items-baseline gap-x-2 py-1.5 text-xs"
+                  >
+                    <span className="font-semibold wrap-anywhere">
+                      {entry.title}
                     </span>
-                  )}
-                </div>
+                    <span className="text-muted-foreground wrap-anywhere">
+                      {entry.journey.name}
+                    </span>
+                  </li>
+                ))}
+              {preview && count > 3 && (
+                <li className="py-1.5 text-xs text-muted-foreground">
+                  +{count - 3} more
+                </li>
+              )}
+            </ul>
+          )}
+        />
+      ) : loading ? (
+        <Skeleton
+          role="status"
+          aria-label="Loading yearly activity"
+          className="mt-4 h-36 rounded-2xl sm:h-40"
+        />
+      ) : null}
+    </section>
+  );
+}
 
-                <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                  {event.note ?? "Progress update"}
-                </p>
-              </div>
-
-              <div className="flex shrink-0 items-center gap-0.5">
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label="Edit entry"
-                  onClick={() => onEdit(event)}
-                  className="size-8 rounded-lg text-muted-foreground transition-colors hover:bg-sky-500/10 hover:text-sky-500"
-                >
-                  <Edit3 className="h-3.5 w-3.5" />
-                </Button>
-
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label="Delete entry"
-                  onClick={() => onDelete(event)}
-                  className="size-8 rounded-lg text-muted-foreground transition-colors hover:bg-red-500/10 hover:text-red-500"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </Button>
-              </div>
-            </div>
-          </div>
-        );
-      })}
+function ActivityHeading({
+  id,
+  icon: Icon,
+  description,
+  children,
+}: {
+  id: string;
+  icon: LucideIcon;
+  description: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="flex min-w-0 items-center gap-2.5">
+      <span
+        className={cn(
+          "grid size-9 shrink-0 place-items-center rounded-2xl border",
+          strideTheme.border,
+          strideTheme.surface,
+          strideTheme.foreground,
+        )}
+      >
+        <Icon aria-hidden="true" className="size-4" />
+      </span>
+      <div className="min-w-0">
+        <h2 id={id} className="text-base font-bold tracking-tight sm:text-lg">
+          {children}
+        </h2>
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          {description}
+        </p>
+      </div>
     </div>
   );
 }
 
-/**
- * Fetch progress history for multiple journeys and merge them.
- * Returns merged+sorted events, and combined loading state.
- */
-function useAllProgress(journeyIds: number[]) {
-  const ids = journeyIds.slice(0, 10);
-
-  const q0 = useProgressHistory(ids[0] ?? 0, { limit: 50 });
-  const q1 = useProgressHistory(ids[1] ?? 0, { limit: 50 });
-  const q2 = useProgressHistory(ids[2] ?? 0, { limit: 50 });
-  const q3 = useProgressHistory(ids[3] ?? 0, { limit: 50 });
-  const q4 = useProgressHistory(ids[4] ?? 0, { limit: 50 });
-  const q5 = useProgressHistory(ids[5] ?? 0, { limit: 50 });
-  const q6 = useProgressHistory(ids[6] ?? 0, { limit: 50 });
-  const q7 = useProgressHistory(ids[7] ?? 0, { limit: 50 });
-  const q8 = useProgressHistory(ids[8] ?? 0, { limit: 50 });
-  const q9 = useProgressHistory(ids[9] ?? 0, { limit: 50 });
-
-  const queries = [q0, q1, q2, q3, q4, q5, q6, q7, q8, q9].slice(0, ids.length);
-
-  const isLoading = queries.some((query) => query.isLoading);
-
-  const merged = queries
-    .flatMap((query) => query.data ?? [])
-    .sort(
-      (a, b) =>
-        new Date(b.occurred_at).getTime() - new Date(a.occurred_at).getTime(),
-    );
-
-  return { data: merged, isLoading };
+function ActivityRetry({
+  message,
+  disabled,
+  onRetry,
+}: {
+  message: string;
+  disabled: boolean;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border/70 bg-card/80 px-3 py-2">
+      <p role="alert" className="text-xs text-muted-foreground">
+        {message}
+      </p>
+      <Button
+        size="sm"
+        variant="outline"
+        className="h-8 rounded-xl text-xs"
+        disabled={disabled}
+        onClick={onRetry}
+      >
+        Retry
+      </Button>
+    </div>
+  );
 }

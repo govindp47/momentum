@@ -22,6 +22,7 @@ def _row_to_milestone(row: sqlite3.Row) -> Milestone:
         unit=row["unit"],
         status=MilestoneStatus(row["status"]),
         created_at=datetime.fromisoformat(row["created_at"]),
+        historical_completion=bool(row["historical_completion"]),
         completed_at=(
             datetime.fromisoformat(row["completed_at"]) if row["completed_at"] is not None else None
         ),

@@ -20,6 +20,7 @@ import {
 import { Progress } from "@/components/ui/progress";
 import { resolveJourneyIcon } from "./icons";
 import type { JourneyResponse } from "@/types/stride";
+import { journeyCategoryMetadata } from "@/lib/journey-categories";
 import { formatPercentage } from "@/lib/utils";
 
 export function JourneyCard({
@@ -35,7 +36,8 @@ export function JourneyCard({
   onArchive?: () => void;
   onRestore?: () => void;
 }) {
-  const Icon = resolveJourneyIcon(journey.tracking_method);
+  const category = journeyCategoryMetadata[journey.category];
+  const Icon = resolveJourneyIcon(journey.category, journey.tracking_method);
   const progress = journey.is_completed ? 100 : 0; // Will be overridden by caller with real stats
 
   return (
@@ -46,8 +48,10 @@ export function JourneyCard({
           params={{ journeyId: String(journey.id) }}
           className="flex min-w-0 items-center gap-3"
         >
-          <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
-            <Icon size={20} />
+          <div
+            className={`flex size-11 shrink-0 items-center justify-center rounded-xl border ${category.backgroundClass} ${category.borderClass}`}
+          >
+            <Icon size={20} className={category.iconClass} />
           </div>
           <div className="min-w-0">
             <h2 className="truncate text-base font-medium">{journey.name}</h2>
@@ -134,7 +138,8 @@ export function JourneyCardWithProgress({
   onArchive,
   onRestore,
 }: JourneyCardWithProgressProps) {
-  const Icon = resolveJourneyIcon(journey.tracking_method);
+  const category = journeyCategoryMetadata[journey.category];
+  const Icon = resolveJourneyIcon(journey.category, journey.tracking_method);
 
   return (
     <article className="journey-card glass rounded-xl p-5">
@@ -144,8 +149,10 @@ export function JourneyCardWithProgress({
           params={{ journeyId: String(journey.id) }}
           className="flex min-w-0 items-center gap-3"
         >
-          <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
-            <Icon size={20} />
+          <div
+            className={`flex size-11 shrink-0 items-center justify-center rounded-xl border ${category.backgroundClass} ${category.borderClass}`}
+          >
+            <Icon size={20} className={category.iconClass} />
           </div>
           <div className="min-w-0">
             <h2 className="truncate text-base font-medium">{journey.name}</h2>

@@ -226,13 +226,14 @@ class TestLifecycleTransitions:
     @pytest.mark.parametrize(
         ("current", "target"),
         [
+            (JourneyStatus.PLANNED, JourneyStatus.ACTIVE),
             (JourneyStatus.ACTIVE, JourneyStatus.PAUSED),
-            (JourneyStatus.ACTIVE, JourneyStatus.COMPLETED),
             (JourneyStatus.ACTIVE, JourneyStatus.ARCHIVED),
             (JourneyStatus.PAUSED, JourneyStatus.ACTIVE),
             (JourneyStatus.PAUSED, JourneyStatus.ARCHIVED),
-            (JourneyStatus.COMPLETED, JourneyStatus.ACTIVE),
             (JourneyStatus.COMPLETED, JourneyStatus.ARCHIVED),
+            (JourneyStatus.ARCHIVED, JourneyStatus.PAUSED),
+            (JourneyStatus.ARCHIVED, JourneyStatus.COMPLETED),
         ],
     )
     def test_valid_transition(
@@ -249,10 +250,10 @@ class TestLifecycleTransitions:
         ("current", "target"),
         [
             (JourneyStatus.PAUSED, JourneyStatus.COMPLETED),
-            (JourneyStatus.COMPLETED, JourneyStatus.PAUSED),
             (JourneyStatus.ARCHIVED, JourneyStatus.ACTIVE),
-            (JourneyStatus.ARCHIVED, JourneyStatus.PAUSED),
-            (JourneyStatus.ARCHIVED, JourneyStatus.COMPLETED),
+            (JourneyStatus.COMPLETED, JourneyStatus.ACTIVE),
+            (JourneyStatus.ACTIVE, JourneyStatus.COMPLETED),
+            (JourneyStatus.COMPLETED, JourneyStatus.PAUSED),
         ],
     )
     def test_invalid_transition(

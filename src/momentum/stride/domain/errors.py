@@ -32,6 +32,13 @@ class JourneyArchived(StrideError):
         self.name = name
 
 
+class JourneyNotStarted(StrideError):
+    """Raised when attempting to log progress on a planned journey."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(f"Start journey {name!r} before logging progress.")
+
+
 class JourneyPaused(StrideError):
     """Raised when attempting to log progress on a paused journey."""
 
@@ -44,10 +51,15 @@ class JourneyCompleted(StrideError):
     """Raised when attempting to log progress on a completed journey."""
 
     def __init__(self, name: str) -> None:
-        super().__init__(
-            f"Journey {name!r} is already completed. Reopen it before logging new progress."
-        )
+        super().__init__(f"Journey {name!r} has already met its target.")
         self.name = name
+
+
+class JourneyRestartUnavailable(StrideError):
+    """Raised when the source or another run prevents a restart."""
+
+    def __init__(self, detail: str = "Only completed journeys can be restarted.") -> None:
+        super().__init__(detail)
 
 
 class InvalidLifecycleTransition(StrideError):
@@ -122,6 +134,14 @@ class InvalidDuration(StrideError):
 
 
 # ── Progress event errors ─────────────────────────────────────────────────────
+
+
+class ProgressOperationConflict(StrideError):
+    """An additive log key was reused with different input or after event deletion."""
+
+
+class JourneyHistoryConflict(StrideError):
+    """The journey's recorded history needs to be reviewed before a change."""
 
 
 class ProgressEventNotFound(StrideError):

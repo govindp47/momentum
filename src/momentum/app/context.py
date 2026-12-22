@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from functools import partial
 
 from momentum.auth.repositories.auth_repository import AuthRepository
 from momentum.auth.services.authentication_service import AuthenticationService
@@ -28,9 +29,15 @@ from momentum.ledger.services.task_service import (
 from momentum.ledger.services.tracking_service import (
     TrackingService as LedgerTrackingService,
 )
+from momentum.moments.repositories.moments_repository import MomentsRepository
+from momentum.moments.services.moments_service import MomentsService
 from momentum.observability.repository import BackendTelemetryRepository
 from momentum.observability.service import BackendTelemetryService
 from momentum.storage.database import Database
+from momentum.stride.repositories.achievement_repository import (
+    AchievementRepository as StrideAchievementRepository,
+)
+from momentum.stride.repositories.journey_pause_repository import JourneyPauseRepository
 from momentum.stride.repositories.journey_repository import (
     JourneyRepository as StrideJourneyRepository,
 )
@@ -45,6 +52,7 @@ from momentum.stride.services.export_service import ExportService
 from momentum.stride.services.journey_service import JourneyService
 from momentum.stride.services.milestone_service import MilestoneService
 from momentum.stride.services.progress_service import ProgressService
+from momentum.stride.services.reward_service import JourneyCompilationService
 from momentum.stride.services.stats_service import (
     StatsService as StrideStatsService,
 )
@@ -65,6 +73,9 @@ class AppContext:
         self,
         config: AppConfig,
         database: Database | None = None,
+        *,
+        stride_clock: Callable[[], datetime] = datetime.now,
+        moments_clock: Callable[[], datetime] = partial(datetime.now, UTC),
     ) -> None:
         self.config = config
 
@@ -77,6 +88,12 @@ class AppContext:
             self._owns_database = False
 
         connection = self.database.conn
+
+        self.moments_service = MomentsService(
+            MomentsRepository(connection),
+            self.database.require_transaction,
+            clock=moments_clock,
+        )
 
         auth_repository = AuthRepository(connection)
         self.authentication_service = AuthenticationService(
@@ -92,6 +109,8 @@ class AppContext:
         ledger_entry_repository = LedgerEntryRepository(connection)
 
         stride_journey_repository = StrideJourneyRepository(connection)
+        stride_pause_repository = JourneyPauseRepository(connection)
+        stride_achievement_repository = StrideAchievementRepository(connection)
         stride_milestone_repository = StrideMilestoneRepository(connection)
         stride_progress_repository = StrideProgressRepository(connection)
 
@@ -110,35 +129,64 @@ class AppContext:
         )
 
         # Stride services.
+        self.stride_stats_service = StrideStatsService(
+            stride_journey_repository,
+            stride_milestone_repository,
+            stride_progress_repository,
+            pause_history=stride_pause_repository.list_for_journey,
+            clock=stride_clock,
+        )
+        # Reserve SQLite's writer before reading eligibility or an operation receipt.
+        stride_write = partial(self.database.transaction, immediate=True)
+        compilation = JourneyCompilationService(
+            self.moments_service,
+            stride_journey_repository,
+            stride_achievement_repository,
+            stride_milestone_repository,
+            stride_progress_repository,
+            stride_pause_repository,
+            moments_clock,
+            stride_clock,
+        )
         self.stride_journey_service = JourneyService(
             stride_journey_repository,
             stride_milestone_repository,
-            self.database.transaction,
+            stride_progress_repository,
+            stride_pause_repository,
+            stride_write,
+            stride_achievement_repository,
+            compilation,
+            stride_clock,
         )
         self.stride_milestone_service = MilestoneService(
             stride_milestone_repository,
-            self.database.transaction,
+            stride_journey_repository,
+            stride_achievement_repository,
+            compilation,
+            stride_write,
         )
         self.stride_progress_service = ProgressService(
             stride_journey_repository,
             stride_milestone_repository,
             stride_progress_repository,
-            self.database.transaction,
-        )
-        self.stride_stats_service = StrideStatsService(
-            stride_journey_repository,
-            stride_milestone_repository,
-            stride_progress_repository,
+            stride_pause_repository,
+            stride_write,
+            compilation,
+            stride_clock,
         )
         self.stride_achievement_service = AchievementService(
             stride_journey_repository,
             stride_progress_repository,
             self.stride_stats_service,
+            stride_achievement_repository,
+            self.database.transaction,
+            self.moments_service,
         )
         self.stride_export_service = ExportService(
             stride_journey_repository,
             stride_milestone_repository,
             stride_progress_repository,
+            stride_achievement_repository,
         )
 
         # Cross-domain application service.

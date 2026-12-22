@@ -2,21 +2,35 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from datetime import date, datetime
+from uuid import UUID
 
 from momentum.stride.domain import rules
-from momentum.stride.domain.enums import EventType, MilestoneStatus, TrackingMethod
+from momentum.stride.domain.enums import (
+    CountChapterMode,
+    EventType,
+    MilestoneStatus,
+    TrackingMethod,
+)
 from momentum.stride.domain.errors import (
     InvalidDuration,
     InvalidProgressValue,
     JourneyArchived,
+    JourneyHistoryConflict,
+    ProgressEventNotFound,
+    ProgressOperationConflict,
 )
+from momentum.stride.domain.journey_compiler import log_order, uses_named_chapters
 from momentum.stride.domain.models import Journey, ProgressEvent
+from momentum.stride.repositories.journey_pause_repository import JourneyPauseRepository
 from momentum.stride.repositories.journey_repository import JourneyRepository
 from momentum.stride.repositories.milestone_repository import MilestoneRepository
 from momentum.stride.repositories.progress_repository import ProgressRepository
+from momentum.stride.services.reward_service import JourneyCompilationService
 
 
 class ProgressService:
@@ -35,12 +49,18 @@ class ProgressService:
         journey_repo: JourneyRepository,
         milestone_repo: MilestoneRepository,
         progress_repo: ProgressRepository,
+        pauses: JourneyPauseRepository,
         transaction_manager: Callable[[], AbstractContextManager[None]],
+        compilation: JourneyCompilationService,
+        clock: Callable[[], datetime],
     ) -> None:
         self._journeys = journey_repo
         self._milestones = milestone_repo
         self._events = progress_repo
+        self._pauses = pauses
         self._transaction_manager = transaction_manager
+        self._compilation = compilation
+        self._clock = clock
 
     # ------------------------------------------------------------------
     # Log progress
@@ -54,16 +74,60 @@ class ProgressService:
         duration_seconds: int | None = None,
         occurred_at: datetime | None = None,
         note: str | None = None,
+        milestone_id: int | None = None,
+        operation_id: UUID | None = None,
     ) -> ProgressEvent:
-        """Record one normal progress event."""
-        journey = self._get_journey(journey_name_or_id)
+        """Record one progress event. A keyed retry resolves before lifecycle validation."""
+        with self._transaction_manager():
+            journey = self._get_journey(journey_name_or_id)
+            if operation_id is not None:
+                # Hash caller intent, including omission of the default event time. Receipts
+                # survive deletion without retaining the event's note or request body.
+                payload = [
+                    journey.id,
+                    float(value) if value is not None else None,
+                    duration_seconds,
+                    occurred_at.isoformat() if occurred_at else None,
+                    note,
+                    milestone_id,
+                ]
+                digest = hashlib.sha256(json.dumps(payload).encode()).hexdigest()
+                receipt = self._events.get_operation(operation_id)
+                if receipt is not None:
+                    original_digest, event_id = receipt
+                    if original_digest != digest:
+                        raise ProgressOperationConflict(
+                            "Operation ID already used with different input."
+                        )
+                    if event_id is None:
+                        raise ProgressOperationConflict("The original progress event was deleted.")
+                    return self._events.get_by_id(event_id)
 
-        rules.validate_journey_accepts_progress(journey)
+            rules.validate_journey_accepts_progress(journey)
+            stamp = (occurred_at or self._clock()).replace(microsecond=0)
+            self._validate_occurrence(journey, stamp)
+            event = self._record_progress(
+                journey, value, duration_seconds, stamp, note, milestone_id
+            )
+            self._compilation.compile(journey, new_event=event)
+            if operation_id is not None:
+                self._events.record_operation(operation_id, digest, event.id)
+            return event
 
-        occurred_at = occurred_at if occurred_at is not None else datetime.now()
-
+    def _record_progress(
+        self,
+        journey: Journey,
+        value: float | None,
+        duration_seconds: int | None,
+        occurred_at: datetime,
+        note: str | None,
+        milestone_id: int | None,
+    ) -> ProgressEvent:
         resolved_value: float | None = None
         resolved_duration: int | None = None
+
+        if duration_seconds is not None and not journey.is_duration_based:
+            raise InvalidProgressValue("Only duration journeys accept duration_seconds.")
 
         if journey.tracking_method == TrackingMethod.COUNT:
             if value is not None and value != 1:
@@ -73,7 +137,21 @@ class ProgressService:
 
             resolved_value = 1.0
 
+            if journey.chapter_mode == CountChapterMode.INDIVIDUAL:
+                if milestone_id is None:
+                    raise InvalidProgressValue(
+                        "Choose the chapter being completed for this count journey.",
+                    )
+                return self._record_milestone(journey, milestone_id, occurred_at, note)
+
+            if milestone_id is not None:
+                raise InvalidProgressValue(
+                    "Repeating count journeys do not accept a milestone ID.",
+                )
+
         elif journey.tracking_method == TrackingMethod.QUANTITY:
+            if milestone_id is not None:
+                raise InvalidProgressValue("Quantity journeys do not use chapters.")
             if value is None:
                 raise InvalidProgressValue(
                     "Quantity journeys require a progress value.",
@@ -87,6 +165,10 @@ class ProgressService:
             resolved_value = value
 
         elif journey.tracking_method == TrackingMethod.DURATION:
+            if value is not None or milestone_id is not None:
+                raise InvalidProgressValue(
+                    "Duration journeys accept time without an amount or chapter."
+                )
             if duration_seconds is None:
                 raise InvalidDuration(
                     "Duration journeys require duration_seconds.",
@@ -103,15 +185,14 @@ class ProgressService:
                 "Milestone journeys use milestone completion operations to record progress.",
             )
 
-        with self._transaction_manager():
-            return self._events.create(
-                journey_id=journey.id,
-                event_type=EventType.PROGRESS,
-                value=resolved_value,
-                duration_seconds=resolved_duration,
-                occurred_at=occurred_at,
-                note=note,
-            )
+        return self._events.create(
+            journey_id=journey.id,
+            event_type=EventType.PROGRESS,
+            value=resolved_value,
+            duration_seconds=resolved_duration,
+            occurred_at=occurred_at,
+            note=note,
+        )
 
     # ------------------------------------------------------------------
     # Milestone completion
@@ -130,42 +211,38 @@ class ProgressService:
         If the completed milestone is the final outstanding milestone,
         the journey is also marked completed.
         """
-        journey = self._get_journey(journey_name_or_id)
-
-        rules.validate_journey_accepts_progress(journey)
-
-        milestone = self._milestones.get_by_id(milestone_id)
-
-        rules.validate_milestone_belongs_to_journey(
-            milestone,
-            journey,
-        )
-
-        rules.validate_milestone_can_complete(milestone)
-
-        occurred_at = occurred_at if occurred_at is not None else datetime.now()
-
         with self._transaction_manager():
-            self._milestones.update(
-                milestone_id,
-                status=MilestoneStatus.COMPLETED,
-                completed_at=occurred_at,
-            )
+            journey = self._get_journey(journey_name_or_id)
+            rules.validate_journey_accepts_progress(journey)
+            stamp = (occurred_at or self._clock()).replace(microsecond=0)
+            self._validate_occurrence(journey, stamp)
+            event = self._record_milestone(journey, milestone_id, stamp, note)
+            self._compilation.compile(journey, new_event=event)
+            return event
 
-            event = self._events.create(
-                journey_id=journey.id,
-                milestone_id=milestone_id,
-                event_type=EventType.MILESTONE_COMPLETED,
-                value=1.0,
-                duration_seconds=None,
-                occurred_at=occurred_at,
-                note=note,
-            )
-
-            self._complete_journey_if_all_milestones_done(
-                journey_id=journey.id,
-            )
-
+    def _record_milestone(
+        self, journey: Journey, milestone_id: int, occurred_at: datetime, note: str | None
+    ) -> ProgressEvent:
+        if not uses_named_chapters(journey):
+            raise InvalidProgressValue("This journey does not use named chapters.")
+        milestone = self._milestones.get_by_id(milestone_id)
+        rules.validate_milestone_belongs_to_journey(milestone, journey)
+        rules.validate_milestone_can_complete(milestone)
+        event = self._events.create(
+            journey_id=journey.id,
+            milestone_id=milestone.id,
+            event_type=EventType.PROGRESS
+            if journey.is_count_based
+            else EventType.MILESTONE_COMPLETED,
+            value=1.0,
+            occurred_at=occurred_at,
+            note=note,
+        )
+        self._milestones.update(
+            milestone.id,
+            status=MilestoneStatus.COMPLETED,
+            completed_at=event.occurred_at,
+        )
         return event
 
     def reopen_milestone(
@@ -174,25 +251,25 @@ class ProgressService:
         milestone_id: int,
     ) -> None:
         """Reopen a milestone and remove its completion event atomically."""
-        journey = self._get_journey(journey_name_or_id)
-
-        if journey.is_archived:
-            raise JourneyArchived(journey.name)
-
-        milestone = self._milestones.get_by_id(milestone_id)
-
-        rules.validate_milestone_belongs_to_journey(
-            milestone,
-            journey,
-        )
-
-        rules.validate_milestone_can_reopen(milestone)
-
-        completion_event = self._events.find_milestone_completion_event(
-            milestone_id,
-        )
-
         with self._transaction_manager():
+            journey = self._get_journey(journey_name_or_id)
+
+            if journey.is_archived:
+                raise JourneyArchived(journey.name)
+
+            milestone = self._milestones.get_by_id(milestone_id)
+
+            rules.validate_milestone_belongs_to_journey(
+                milestone,
+                journey,
+            )
+
+            rules.validate_milestone_can_reopen(milestone)
+
+            completion_event = self._events.find_event_for_milestone(
+                milestone_id,
+            )
+
             if completion_event is not None:
                 self._events.delete(completion_event.id)
 
@@ -202,9 +279,7 @@ class ProgressService:
                 clear_completed_at=True,
             )
 
-            self._reopen_journey_if_milestone_progress_was_reverted(
-                journey_id=journey.id,
-            )
+            self._compilation.compile(journey)
 
     # ------------------------------------------------------------------
     # History
@@ -241,6 +316,7 @@ class ProgressService:
         self,
         event_id: int,
         *,
+        journey_id: int | None = None,
         value: float | None = None,
         clear_value: bool = False,
         duration_seconds: int | None = None,
@@ -249,44 +325,57 @@ class ProgressService:
         note: str | None = None,
         clear_note: bool = False,
     ) -> ProgressEvent:
-        """Edit a normal progress event.
-
-        Milestone completion events are intentionally immutable through this
-        method because their state is coupled to milestone state.
-        """
-        event = self._events.get_by_id(event_id)
-
-        if event.event_type != EventType.PROGRESS:
-            raise InvalidProgressValue(
-                "Milestone completion events cannot be edited as normal progress events.",
-            )
-
-        journey = self._journeys.get_by_id(event.journey_id)
-
-        if journey.is_archived:
-            raise JourneyArchived(journey.name)
-
-        updated_value = event.value
-        updated_duration = event.duration_seconds
-
-        if clear_value:
-            updated_value = None
-        elif value is not None:
-            updated_value = value
-
-        if clear_duration:
-            updated_duration = None
-        elif duration_seconds is not None:
-            updated_duration = duration_seconds
-
-        self._validate_event_payload(
-            journey.tracking_method,
-            value=updated_value,
-            duration_seconds=updated_duration,
-        )
-
+        """Edit a log or, when scoped to a journey, a milestone checkpoint."""
         with self._transaction_manager():
-            return self._events.update(
+            event = self._events.get_by_id(event_id)
+
+            if journey_id is not None and event.journey_id != journey_id:
+                raise ProgressEventNotFound(event_id)
+
+            if event.event_type == EventType.MILESTONE_COMPLETED:
+                if journey_id is None:
+                    raise InvalidProgressValue(
+                        "Milestone completion events cannot be edited as normal progress events.",
+                    )
+                if (
+                    value is not None
+                    or clear_value
+                    or duration_seconds is not None
+                    or clear_duration
+                ):
+                    raise InvalidProgressValue("Only the time and note of a milestone can change.")
+
+            journey = self._journeys.get_by_id(event.journey_id)
+
+            if journey.is_archived:
+                raise JourneyArchived(journey.name)
+
+            updated_value = event.value
+            updated_duration = event.duration_seconds
+
+            if clear_value:
+                updated_value = None
+            elif value is not None:
+                updated_value = value
+
+            if clear_duration:
+                updated_duration = None
+            elif duration_seconds is not None:
+                updated_duration = duration_seconds
+
+            if event.event_type == EventType.PROGRESS:
+                self._validate_event_payload(
+                    journey.tracking_method,
+                    value=updated_value,
+                    duration_seconds=updated_duration,
+                )
+
+            if occurred_at is not None:
+                occurred_at = occurred_at.replace(microsecond=0)
+                if occurred_at.isoformat() != event.occurred_at.isoformat():
+                    self._validate_occurrence(journey, occurred_at)
+
+            updated = self._events.update(
                 event_id,
                 value=value,
                 clear_value=clear_value,
@@ -296,6 +385,13 @@ class ProgressService:
                 note=note,
                 clear_note=clear_note,
             )
+            if (
+                updated.milestone_id is not None
+                and updated.occurred_at.isoformat() != event.occurred_at.isoformat()
+            ):
+                self._milestones.update(updated.milestone_id, completed_at=updated.occurred_at)
+            self._compilation.compile(journey)
+            return updated
 
     # ------------------------------------------------------------------
     # Delete event
@@ -309,45 +405,61 @@ class ProgressService:
 
         Deleting a milestone completion also reopens that milestone.
         """
-        event = self._events.get_by_id(event_id)
-        journey = self._journeys.get_by_id(event.journey_id)
-
-        if journey.is_archived:
-            raise JourneyArchived(journey.name)
-
         with self._transaction_manager():
-            if event.event_type == EventType.MILESTONE_COMPLETED:
-                if event.milestone_id is None:
-                    raise InvalidProgressValue(
-                        "Milestone completion event has no milestone ID.",
-                    )
+            event = self._events.get_by_id(event_id)
+            journey = self._journeys.get_by_id(event.journey_id)
 
-                milestone = self._milestones.get_by_id(
-                    event.milestone_id,
+            if journey.is_archived:
+                raise JourneyArchived(journey.name)
+
+            self._delete_event(event, journey)
+
+            self._compilation.compile(journey)
+
+    def rewind(self, journey_id: int, event_id: int, *, expected_ids: list[int]) -> None:
+        """Remove an explicitly reviewed chronological suffix in a single transaction."""
+        with self._transaction_manager():
+            journey = self._journeys.get_by_id(journey_id)
+            if journey.is_archived:
+                raise JourneyArchived(journey.name)
+
+            checkpoint = self._events.get_by_id(event_id)
+            if checkpoint.journey_id != journey_id:
+                raise ProgressEventNotFound(event_id)
+            cutoff = log_order(checkpoint)
+            events = [
+                event
+                for event in self._events.list_for_journey(journey.id)
+                if log_order(event) >= cutoff
+            ]
+            if len(events) != len(expected_ids) or {event.id for event in events} != set(
+                expected_ids
+            ):
+                raise JourneyHistoryConflict("The trail changed. Review the checkpoints again.")
+
+            for event in events:
+                self._delete_event(event, journey)
+            self._compilation.compile(journey)
+
+    def _delete_event(self, event: ProgressEvent, journey: Journey) -> None:
+        if event.milestone_id is not None:
+            milestone = self._milestones.get_by_id(event.milestone_id)
+            rules.validate_milestone_belongs_to_journey(milestone, journey)
+            if milestone.is_completed:
+                self._milestones.update(
+                    milestone.id,
+                    status=MilestoneStatus.PENDING,
+                    clear_completed_at=True,
                 )
-
-                rules.validate_milestone_belongs_to_journey(
-                    milestone,
-                    journey,
-                )
-
-                if milestone.is_completed:
-                    self._milestones.update(
-                        milestone.id,
-                        status=MilestoneStatus.PENDING,
-                        clear_completed_at=True,
-                    )
-
-            self._events.delete(event_id)
-
-            if event.event_type == EventType.MILESTONE_COMPLETED:
-                self._reopen_journey_if_milestone_progress_was_reverted(
-                    journey_id=journey.id,
-                )
+        self._events.delete(event.id)
 
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
+
+    def _validate_occurrence(self, journey: Journey, stamp: datetime) -> None:
+        if any(pause.contains(stamp) for pause in self._pauses.list_for_journey(journey.id)):
+            raise InvalidProgressValue("Record progress at a time when the journey was active.")
 
     def _get_journey(
         self,
@@ -363,60 +475,6 @@ class ProgressService:
             return self._journeys.get_by_id(int(normalized))
 
         return self._journeys.get_by_name(normalized)
-
-    def _complete_journey_if_all_milestones_done(
-        self,
-        *,
-        journey_id: int,
-    ) -> None:
-        """Complete a milestone journey when every milestone is complete."""
-        journey = self._journeys.get_by_id(journey_id)
-
-        if not journey.is_milestone_based:
-            return
-
-        total = self._milestones.count_for_journey(journey_id)
-
-        if total == 0:
-            return
-
-        completed = self._milestones.count_completed_for_journey(
-            journey_id,
-        )
-
-        if completed == total and journey.is_active:
-            self._journeys.update(
-                journey_id,
-                status=journey.status.COMPLETED,
-            )
-
-    def _reopen_journey_if_milestone_progress_was_reverted(
-        self,
-        *,
-        journey_id: int,
-    ) -> None:
-        """Reopen an automatically completed milestone journey if necessary."""
-        journey = self._journeys.get_by_id(journey_id)
-
-        if not journey.is_milestone_based:
-            return
-
-        if not journey.is_completed:
-            return
-
-        completed = self._milestones.count_completed_for_journey(
-            journey_id,
-        )
-
-        total = self._milestones.count_for_journey(
-            journey_id,
-        )
-
-        if total > 0 and completed < total:
-            self._journeys.update(
-                journey_id,
-                status=journey.status.ACTIVE,
-            )
 
     @staticmethod
     def _validate_event_payload(

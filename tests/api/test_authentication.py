@@ -62,7 +62,15 @@ def test_fresh_database_status_and_data_routes_require_setup(
         )
         stride_write = client.post(
             "/api/v1/stride/journeys",
-            json={"name": "Journey", "tracking_method": "count", "target_value": 10},
+            json={
+                "name": "Journey",
+                "category": "creative_projects",
+                "tracking_method": "count",
+                "target_value": 10,
+                "unit": "times",
+                "chapter_mode": "repeating",
+                "chapter_blueprint": "Progress",
+            },
         )
         telemetry_write = client.post("/api/v1/frontend-errors", json={})
         health = client.get("/api/v1/health")
@@ -259,8 +267,12 @@ def test_authenticated_access_logout_and_revocation(auth_app: tuple[FastAPI, Pat
                 "/api/v1/stride/journeys",
                 json={
                     "name": "Read books",
+                    "category": "learning_skills",
                     "tracking_method": "count",
                     "target_value": 12,
+                    "unit": "books",
+                    "chapter_mode": "repeating",
+                    "chapter_blueprint": "Book",
                 },
             ).status_code
             == 201

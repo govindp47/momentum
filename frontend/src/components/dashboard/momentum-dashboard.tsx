@@ -16,7 +16,6 @@ import {
   Award,
   CalendarCheck2,
   Flame,
-  MapPin,
   RefreshCw,
   Target,
   TrendingDown,
@@ -26,6 +25,7 @@ import { ApplicationIcon } from "@/components/application-identity";
 import { Button } from "@/components/ui/button";
 import { useDashboard } from "@/hooks/queries/use-dashboard";
 import { getCommitmentCategoryMetadata } from "@/lib/commitment-categories";
+import { journeyCategoryMetadata } from "@/lib/journey-categories";
 import { DashboardSkeleton } from "./skeleton";
 import { PageIntro } from "@/components/app-shell";
 import type {
@@ -345,6 +345,8 @@ function LedgerSummary({ ledger }: { ledger: DashboardLedgerResponse }) {
 function JourneyCard({ item }: { item: DashboardJourneyResponse }) {
   const { journey, progress, streak } = item;
   const pct = Math.min(100, Math.round(progress.percentage));
+  const category = journeyCategoryMetadata[journey.category];
+  const JourneyIcon = category.icon;
 
   const unitLabel = journey.unit !== null ? ` ${journey.unit}` : "";
 
@@ -357,8 +359,13 @@ function JourneyCard({ item }: { item: DashboardJourneyResponse }) {
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-              <MapPin className="h-4 w-4" aria-hidden />
+            <div
+              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${category.backgroundClass} ${category.borderClass}`}
+            >
+              <JourneyIcon
+                className={`h-4 w-4 ${category.iconClass}`}
+                aria-hidden
+              />
             </div>
 
             <h3 className="truncate text-sm font-semibold">{journey.name}</h3>

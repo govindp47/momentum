@@ -18,26 +18,30 @@
  * build local date strings safely — never use `new Date("YYYY-MM-DD")` which
  * shifts by timezone.
  *
- * Cache invalidation strategy:
- *   - Journey lifecycle mutations invalidate: journeys list, journey detail,
- *     journey stats, dashboard, achievements.
- *   - Milestone mutations invalidate: journey milestones, journey detail,
- *     journey stats, dashboard, achievements.
- *   - Progress mutations invalidate: journey progress, journey stats,
- *     journey calendar (all years), dashboard, achievements.
- *
- * The next phase (Stride UI) should be able to consume these hooks without
- * knowing any HTTP details.
+ * Journey and progress writes invalidate the journey's queries, journey lists,
+ * badge lists, Moments, and both dashboards.
  */
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  queryOptions,
+  useMutation,
+  useQueries,
+  useQuery,
+  useQueryClient,
+  type UseQueryResult,
+} from "@tanstack/react-query";
+import { z } from "zod";
 import { strideApi } from "@/api/stride";
+import { JOURNEY_CATEGORIES } from "@/lib/journey-categories";
+import { DASHBOARD_QUERY_KEY_BASE } from "./use-dashboard";
+import { momentsKeys } from "./use-moments";
 import type {
   AchievementResponse,
   CalendarResponse,
   DateRangePreset,
   ExportJsonResponse,
   JourneyAnalyticsResponse,
+  JourneyAchievementDetailsResponse,
   JourneyCreateRequest,
   JourneyResponse,
   JourneyUpdateRequest,
@@ -61,7 +65,7 @@ import type {
  * Never passes the Date through ISO string parsing which shifts timezone.
  */
 export function formatLocalDate(d: Date): string {
-  const year = d.getFullYear();
+  const year = String(d.getFullYear()).padStart(4, "0");
   const month = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
@@ -82,12 +86,16 @@ export const strideKeys = {
 
   // Dashboard
   dashboard: () => ["stride", "dashboard"] as const,
+  activityHistory: () => ["stride", "activity-history"] as const,
 
   // Journeys list (optionally filtered by status)
   journeys: (status?: JourneyResponse["status"]) =>
     status !== undefined
       ? (["stride", "journeys", { status }] as const)
       : (["stride", "journeys"] as const),
+
+  connectedJourneys: (journeyId: number) =>
+    ["stride", "journeys", "connected", journeyId] as const,
 
   // Single journey
   journey: (journeyId: number) => ["stride", "journey", journeyId] as const,
@@ -122,10 +130,15 @@ export const strideKeys = {
   calendar: (journeyId: number, year: number) =>
     ["stride", "journey", journeyId, "calendar", year] as const,
 
+  achievementDetails: (journeyId: number | undefined) =>
+    ["stride", "journey", journeyId, "achievement-details"] as const,
+
   // All achievements (optionally scoped by journey)
-  achievements: (journeyId?: number) =>
+  achievements: (journeyId?: number, includeLocked = false) =>
     journeyId !== undefined
-      ? (["stride", "achievements", journeyId] as const)
+      ? includeLocked
+        ? (["stride", "achievements", journeyId, "include-locked"] as const)
+        : (["stride", "achievements", journeyId] as const)
       : (["stride", "achievements"] as const),
 } as const;
 
@@ -133,88 +146,31 @@ export const strideKeys = {
 // Invalidation helpers (used internally by mutations)
 // ---------------------------------------------------------------------------
 
-/**
- * Invalidate all queries that are affected when a journey's status changes.
- * Covers: list, detail, stats, dashboard, achievements.
- */
+function invalidateAchievementRewards(
+  queryClient: ReturnType<typeof useQueryClient>,
+) {
+  void queryClient.invalidateQueries({ queryKey: strideKeys.achievements() });
+  // Restart paged reads that may have passed page one before this write.
+  void Promise.all([
+    queryClient.cancelQueries({ queryKey: momentsKeys.journeyTotals() }),
+    queryClient.cancelQueries({ queryKey: momentsKeys.stridePostings() }),
+  ]).then(() => queryClient.invalidateQueries({ queryKey: momentsKeys.all }));
+}
+
 function invalidateAfterJourneyMutation(
   queryClient: ReturnType<typeof useQueryClient>,
   journeyId: number,
 ) {
+  void queryClient.invalidateQueries({ queryKey: strideKeys.journeys() });
   void queryClient.invalidateQueries({
-    queryKey: ["stride", "journeys"],
-    exact: false,
+    queryKey: strideKeys.activityHistory(),
   });
   void queryClient.invalidateQueries({
     queryKey: strideKeys.journey(journeyId),
   });
-  void queryClient.invalidateQueries({
-    queryKey: ["stride", "journey", journeyId, "stats"],
-    exact: false,
-  });
-  void queryClient.invalidateQueries({
-    queryKey: strideKeys.dashboard(),
-  });
-  void queryClient.invalidateQueries({
-    queryKey: ["stride", "achievements"],
-    exact: false,
-  });
-}
-
-/**
- * Invalidate all queries affected by a milestone mutation.
- * Covers: milestones list, journey detail, stats, dashboard, achievements.
- */
-function invalidateAfterMilestoneMutation(
-  queryClient: ReturnType<typeof useQueryClient>,
-  journeyId: number,
-) {
-  void queryClient.invalidateQueries({
-    queryKey: strideKeys.milestones(journeyId),
-  });
-  void queryClient.invalidateQueries({
-    queryKey: strideKeys.journey(journeyId),
-  });
-  void queryClient.invalidateQueries({
-    queryKey: ["stride", "journey", journeyId, "stats"],
-    exact: false,
-  });
-  void queryClient.invalidateQueries({
-    queryKey: strideKeys.dashboard(),
-  });
-  void queryClient.invalidateQueries({
-    queryKey: ["stride", "achievements"],
-    exact: false,
-  });
-}
-
-/**
- * Invalidate all queries affected by a progress mutation.
- * Covers: progress history, stats, calendar (all years), dashboard, achievements.
- */
-function invalidateAfterProgressMutation(
-  queryClient: ReturnType<typeof useQueryClient>,
-  journeyId: number,
-) {
-  void queryClient.invalidateQueries({
-    queryKey: ["stride", "journey", journeyId, "progress"],
-    exact: false,
-  });
-  void queryClient.invalidateQueries({
-    queryKey: ["stride", "journey", journeyId, "stats"],
-    exact: false,
-  });
-  void queryClient.invalidateQueries({
-    queryKey: ["stride", "journey", journeyId, "calendar"],
-    exact: false,
-  });
-  void queryClient.invalidateQueries({
-    queryKey: strideKeys.dashboard(),
-  });
-  void queryClient.invalidateQueries({
-    queryKey: ["stride", "achievements"],
-    exact: false,
-  });
+  void queryClient.invalidateQueries({ queryKey: strideKeys.dashboard() });
+  void queryClient.invalidateQueries({ queryKey: [DASHBOARD_QUERY_KEY_BASE] });
+  invalidateAchievementRewards(queryClient);
 }
 
 // ---------------------------------------------------------------------------
@@ -253,6 +209,14 @@ export function useJourney(journeyId: number) {
   });
 }
 
+export function useConnectedJourneys(journeyId: number) {
+  return useQuery<JourneyResponse[], Error>({
+    queryKey: strideKeys.connectedJourneys(journeyId),
+    queryFn: () => strideApi.listConnectedJourneys(journeyId),
+    enabled: journeyId > 0,
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Journeys — mutations
 // ---------------------------------------------------------------------------
@@ -263,14 +227,8 @@ export function useCreateJourney() {
 
   return useMutation<JourneyResponse, Error, JourneyCreateRequest>({
     mutationFn: (payload) => strideApi.createJourney(payload),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({
-        queryKey: ["stride", "journeys"],
-        exact: false,
-      });
-      void queryClient.invalidateQueries({
-        queryKey: strideKeys.dashboard(),
-      });
+    onSuccess: (journey) => {
+      invalidateAfterJourneyMutation(queryClient, journey.id);
     },
   });
 }
@@ -286,16 +244,44 @@ export function useUpdateJourney() {
   >({
     mutationFn: ({ journeyId, payload }) =>
       strideApi.updateJourney(journeyId, payload),
-    onSuccess: (_data, { journeyId }) => {
+    onSuccess: (journey) => {
+      invalidateAfterJourneyMutation(queryClient, journey.id);
+    },
+  });
+}
+
+function useJourneyLifecycleMutation(
+  mutationFn: (journeyId: number) => Promise<JourneyResponse>,
+) {
+  const queryClient = useQueryClient();
+
+  return useMutation<JourneyResponse, Error, number>({
+    mutationFn,
+    onSuccess: (journey, journeyId) => {
+      queryClient.setQueryData(strideKeys.journey(journeyId), journey);
+      invalidateAfterJourneyMutation(queryClient, journeyId);
+    },
+  });
+}
+
+/** Start a planned journey. */
+export function useStartJourney() {
+  return useJourneyLifecycleMutation((journeyId) =>
+    strideApi.startJourney(journeyId),
+  );
+}
+
+export function useRestartJourney() {
+  const queryClient = useQueryClient();
+
+  return useMutation<JourneyResponse, Error, number>({
+    mutationFn: strideApi.restartJourney,
+    onSuccess: (journey, sourceId) => {
+      queryClient.setQueryData(strideKeys.journey(journey.id), journey);
+      invalidateAfterJourneyMutation(queryClient, journey.id);
       void queryClient.invalidateQueries({
-        queryKey: ["stride", "journeys"],
-        exact: false,
-      });
-      void queryClient.invalidateQueries({
-        queryKey: strideKeys.journey(journeyId),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: strideKeys.dashboard(),
+        queryKey: strideKeys.journey(sourceId),
+        exact: true,
       });
     },
   });
@@ -303,62 +289,30 @@ export function useUpdateJourney() {
 
 /** Pause an active journey. */
 export function usePauseJourney() {
-  const queryClient = useQueryClient();
-
-  return useMutation<JourneyResponse, Error, number>({
-    mutationFn: (journeyId) => strideApi.pauseJourney(journeyId),
-    onSuccess: (_data, journeyId) => {
-      invalidateAfterJourneyMutation(queryClient, journeyId);
-    },
-  });
+  return useJourneyLifecycleMutation((journeyId) =>
+    strideApi.pauseJourney(journeyId),
+  );
 }
 
 /** Resume a paused journey. */
 export function useResumeJourney() {
-  const queryClient = useQueryClient();
-
-  return useMutation<JourneyResponse, Error, number>({
-    mutationFn: (journeyId) => strideApi.resumeJourney(journeyId),
-    onSuccess: (_data, journeyId) => {
-      invalidateAfterJourneyMutation(queryClient, journeyId);
-    },
-  });
-}
-
-/** Complete a journey. */
-export function useCompleteJourney() {
-  const queryClient = useQueryClient();
-
-  return useMutation<JourneyResponse, Error, number>({
-    mutationFn: (journeyId) => strideApi.completeJourney(journeyId),
-    onSuccess: (_data, journeyId) => {
-      invalidateAfterJourneyMutation(queryClient, journeyId);
-    },
-  });
+  return useJourneyLifecycleMutation((journeyId) =>
+    strideApi.resumeJourney(journeyId),
+  );
 }
 
 /** Archive a journey. */
 export function useArchiveJourney() {
-  const queryClient = useQueryClient();
-
-  return useMutation<JourneyResponse, Error, number>({
-    mutationFn: (journeyId) => strideApi.archiveJourney(journeyId),
-    onSuccess: (_data, journeyId) => {
-      invalidateAfterJourneyMutation(queryClient, journeyId);
-    },
-  });
+  return useJourneyLifecycleMutation((journeyId) =>
+    strideApi.archiveJourney(journeyId),
+  );
 }
 
-/** Reopen a completed or archived journey back to active. */
-export function useReopenJourney() {
-  const queryClient = useQueryClient();
-
-  return useMutation<JourneyResponse, Error, number>({
-    mutationFn: (journeyId) => strideApi.reopenJourney(journeyId),
-    onSuccess: (_data, journeyId) => {
-      invalidateAfterJourneyMutation(queryClient, journeyId);
-    },
-  });
+/** Restore an archived journey to paused or completed. */
+export function useRestoreJourney() {
+  return useJourneyLifecycleMutation((journeyId) =>
+    strideApi.restoreJourney(journeyId),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -390,7 +344,7 @@ export function useCreateMilestone() {
     mutationFn: ({ journeyId, payload }) =>
       strideApi.createMilestone(journeyId, payload),
     onSuccess: (_data, { journeyId }) => {
-      invalidateAfterMilestoneMutation(queryClient, journeyId);
+      invalidateAfterJourneyMutation(queryClient, journeyId);
     },
   });
 }
@@ -411,7 +365,7 @@ export function useUpdateMilestone() {
     mutationFn: ({ journeyId, milestoneId, payload }) =>
       strideApi.updateMilestone(journeyId, milestoneId, payload),
     onSuccess: (_data, { journeyId }) => {
-      invalidateAfterMilestoneMutation(queryClient, journeyId);
+      invalidateAfterJourneyMutation(queryClient, journeyId);
     },
   });
 }
@@ -424,7 +378,7 @@ export function useDeleteMilestone() {
     mutationFn: ({ journeyId, milestoneId }) =>
       strideApi.deleteMilestone(journeyId, milestoneId),
     onSuccess: (_data, { journeyId }) => {
-      invalidateAfterMilestoneMutation(queryClient, journeyId);
+      invalidateAfterJourneyMutation(queryClient, journeyId);
     },
   });
 }
@@ -465,8 +419,7 @@ export function useCompleteMilestone() {
       strideApi.completeMilestone(journeyId, milestoneId, payload),
     onSuccess: (_data, { journeyId }) => {
       // Milestone completion affects both milestones and progress caches.
-      invalidateAfterMilestoneMutation(queryClient, journeyId);
-      invalidateAfterProgressMutation(queryClient, journeyId);
+      invalidateAfterJourneyMutation(queryClient, journeyId);
     },
   });
 }
@@ -479,8 +432,7 @@ export function useReopenMilestone() {
     mutationFn: ({ journeyId, milestoneId }) =>
       strideApi.reopenMilestone(journeyId, milestoneId),
     onSuccess: (_data, { journeyId }) => {
-      invalidateAfterMilestoneMutation(queryClient, journeyId);
-      invalidateAfterProgressMutation(queryClient, journeyId);
+      invalidateAfterJourneyMutation(queryClient, journeyId);
     },
   });
 }
@@ -506,23 +458,125 @@ export function useProgressHistory(
   });
 }
 
+const exportedProgressEvent = z.object({
+  id: z.number(),
+  journey_id: z.number(),
+  milestone_id: z.number().nullable(),
+  event_type: z.enum(["progress", "milestone_completed"]),
+  value: z.number().nullable(),
+  duration_seconds: z.number().nullable(),
+  occurred_at: z.string(),
+  note: z.string().nullable(),
+  created_at: z.string(),
+});
+
+const exportedJourneyHistory = z.object({
+  journeys: z.array(
+    z.object({ progress_events: z.array(exportedProgressEvent) }),
+  ),
+});
+
+const exportedActivityHistory = z.object({
+  journeys: z.array(
+    z.object({
+      journey: z.object({
+        id: z.number(),
+        name: z.string(),
+        category: z.enum(JOURNEY_CATEGORIES),
+        unit: z.string().nullable(),
+      }),
+      milestones: z.array(z.object({ id: z.number(), name: z.string() })),
+      progress_events: z.array(exportedProgressEvent),
+    }),
+  ),
+});
+
+export type StrideActivityHistory = z.infer<typeof exportedActivityHistory>;
+
+export function useStrideActivityHistory() {
+  return useQuery({
+    queryKey: strideKeys.activityHistory(),
+    queryFn: async () => {
+      // The export includes archived journeys and history beyond the per-journey limit.
+      const { content } = await strideApi.exportJson();
+      return exportedActivityHistory.parse(JSON.parse(content));
+    },
+  });
+}
+
+export function useJourneyFullHistory(journeyId: number) {
+  return useQuery({
+    queryKey: [...strideKeys.journey(journeyId), "full-history"],
+    enabled: journeyId > 0,
+    queryFn: async ({ signal }) => {
+      const limit = 500;
+      const recent = await strideApi.getProgressHistory(journeyId, { limit });
+      if (recent.length < limit) return recent;
+
+      signal.throwIfAborted();
+      // A single date can contain more entries than the history endpoint returns.
+      const { content } = await strideApi.exportJson(journeyId);
+      const [record] = exportedJourneyHistory.parse(
+        JSON.parse(content),
+      ).journeys;
+      if (!record) throw new Error("Journey history is unavailable.");
+      return record.progress_events;
+    },
+    select: (events) =>
+      [...events].sort(
+        (a, b) =>
+          Date.parse(a.occurred_at) - Date.parse(b.occurred_at) || a.id - b.id,
+      ),
+  });
+}
+
+/** Find every year with activity without limiting the result to recent logs. */
+export function useJourneyActivityYears(journeyId: number) {
+  return useQuery<number[], Error>({
+    queryKey: [...strideKeys.journey(journeyId), "activity-years"],
+    enabled: journeyId > 0,
+    queryFn: async ({ signal }) => {
+      const years: number[] = [];
+      let endDate: string | undefined;
+      while (true) {
+        signal.throwIfAborted();
+        const events = await strideApi.getProgressHistory(journeyId, {
+          limit: 1,
+          ...(endDate ? { endDate } : {}),
+        });
+        const event = events[0];
+        if (!event) break;
+        // The calendar API groups timestamps by SQLite's UTC date.
+        const year = new Date(event.occurred_at).getUTCFullYear();
+        if (!Number.isFinite(year) || year < 1900 || year > 9999) break;
+        years.push(year);
+        if (year === 1900) break;
+        endDate = `${year - 1}-12-31`;
+      }
+      return years;
+    },
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Progress — mutations
 // ---------------------------------------------------------------------------
 
 /** Log a progress event for a journey. */
+export interface LogProgressSubmission {
+  journeyId: number;
+  payload: ProgressCreateRequest;
+  operationId: string;
+}
+
 export function useLogProgress() {
   const queryClient = useQueryClient();
 
-  return useMutation<
-    ProgressEventResponse,
-    Error,
-    { journeyId: number; payload: ProgressCreateRequest }
-  >({
-    mutationFn: ({ journeyId, payload }) =>
-      strideApi.logProgress(journeyId, payload),
+  return useMutation<ProgressEventResponse, Error, LogProgressSubmission>({
+    mutationFn: ({ journeyId, payload, operationId }) =>
+      strideApi.logProgress(journeyId, payload, operationId),
     onSuccess: (_data, { journeyId }) => {
-      invalidateAfterProgressMutation(queryClient, journeyId);
+      invalidateAfterJourneyMutation(queryClient, journeyId);
     },
   });
 }
@@ -543,7 +597,7 @@ export function useUpdateProgressEvent() {
     mutationFn: ({ eventId, payload }) =>
       strideApi.updateProgressEvent(eventId, payload),
     onSuccess: (_data, { journeyId }) => {
-      invalidateAfterProgressMutation(queryClient, journeyId);
+      invalidateAfterJourneyMutation(queryClient, journeyId);
     },
   });
 }
@@ -555,7 +609,43 @@ export function useDeleteProgressEvent() {
   return useMutation<void, Error, { eventId: number; journeyId: number }>({
     mutationFn: ({ eventId }) => strideApi.deleteProgressEvent(eventId),
     onSuccess: (_data, { journeyId }) => {
-      invalidateAfterProgressMutation(queryClient, journeyId);
+      invalidateAfterJourneyMutation(queryClient, journeyId);
+    },
+  });
+}
+
+export function useEditJourneyCheckpoint() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      journeyId,
+      eventId,
+      payload,
+    }: {
+      journeyId: number;
+      eventId: number;
+      payload: ProgressUpdateRequest;
+    }) => strideApi.editCheckpoint(journeyId, eventId, payload),
+    onSuccess: (_data, { journeyId }) => {
+      invalidateAfterJourneyMutation(queryClient, journeyId);
+    },
+  });
+}
+
+export function useRewindJourneyProgress() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      journeyId,
+      eventId,
+      eventIds,
+    }: {
+      journeyId: number;
+      eventId: number;
+      eventIds: number[];
+    }) => strideApi.rewindProgress(journeyId, eventId, { event_ids: eventIds }),
+    onSuccess: (_data, { journeyId }) => {
+      invalidateAfterJourneyMutation(queryClient, journeyId);
     },
   });
 }
@@ -610,15 +700,85 @@ export function useJourneyCalendar(
 // Achievements — queries
 // ---------------------------------------------------------------------------
 
-/**
- * Fetch achievements. When journeyId is provided, returns achievements
- * for that journey only; otherwise returns all achievements.
- */
-export function useAchievements(journeyId?: number) {
-  return useQuery<AchievementResponse[], Error>({
-    queryKey: strideKeys.achievements(journeyId),
-    queryFn: () => strideApi.getAchievements(journeyId),
+function achievementDetailOptions(journeyId?: number) {
+  return queryOptions<JourneyAchievementDetailsResponse, Error>({
+    queryKey: strideKeys.achievementDetails(journeyId),
+    queryFn: () => strideApi.getAchievementDetails(journeyId!),
+    enabled:
+      journeyId !== undefined &&
+      Number.isSafeInteger(journeyId) &&
+      journeyId > 0,
   });
+}
+
+/** Fetch one journey's boost, configured criteria, and active postings. */
+export function useAchievementDetails(journeyId?: number) {
+  return useQuery(achievementDetailOptions(journeyId));
+}
+
+function combineActivityDetails(
+  queries: UseQueryResult<JourneyAchievementDetailsResponse, Error>[],
+) {
+  return {
+    data: queries.flatMap((query) => query.data ?? []),
+    pending: queries.some((query) => query.isPending),
+    errors: queries.filter((query) => !query.data && query.isError),
+  };
+}
+
+export function useActivityAchievementDetails(journeyIds: number[]) {
+  return useQueries({
+    queries: journeyIds.map((id) => achievementDetailOptions(id)),
+    combine: combineActivityDetails,
+  });
+}
+
+export function useRefreshAchievements() {
+  const queryClient = useQueryClient();
+  return useMutation<void, Error, number>({
+    mutationFn: (journeyId) => strideApi.refreshAchievements(journeyId),
+    onSuccess: (_data, journeyId) => {
+      invalidateAfterJourneyMutation(queryClient, journeyId);
+    },
+  });
+}
+
+function achievementOptions(journeyId?: number, includeLocked = false) {
+  return queryOptions<AchievementResponse[], Error>({
+    queryKey: strideKeys.achievements(journeyId, includeLocked),
+    queryFn: () => strideApi.getAchievements(journeyId, includeLocked),
+  });
+}
+
+/** Fetch achievements across all journeys or for one journey. */
+export function useAchievements(journeyId?: number, includeLocked = false) {
+  return useQuery(achievementOptions(journeyId, includeLocked));
+}
+
+export function useAchievementCollection(includeLegacyLocks: boolean) {
+  const collection = useAchievements();
+  const journeys = useJourneys();
+  const configuredIds = new Set(
+    (collection.data ?? []).flatMap(({ key, journey_id }) =>
+      key.startsWith("custom:") && journey_id !== null ? [journey_id] : [],
+    ),
+  );
+  // The global list includes configured locks. Legacy locks require a journey scope.
+  const legacyQueries = useQueries({
+    queries:
+      includeLegacyLocks && collection.data
+        ? (journeys.data ?? [])
+            .filter(({ id }) => !configuredIds.has(id))
+            .map(({ id }) => achievementOptions(id, true))
+        : [],
+  });
+  const details = useQueries({
+    queries: Array.from(configuredIds, (id) => achievementDetailOptions(id)),
+  });
+  const detailsByJourney = new Map(
+    Array.from(configuredIds, (id, index) => [id, details[index]!] as const),
+  );
+  return { collection, journeys, legacyQueries, detailsByJourney };
 }
 
 // ---------------------------------------------------------------------------

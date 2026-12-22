@@ -23,6 +23,7 @@ import type {
   DateRangePreset,
   ExportJsonResponse,
   JourneyAnalyticsResponse,
+  JourneyAchievementDetailsResponse,
   JourneyCreateRequest,
   JourneyResponse,
   JourneyUpdateRequest,
@@ -34,6 +35,7 @@ import type {
   ProgressCreateRequest,
   ProgressEventResponse,
   ProgressUpdateRequest,
+  RewindProgressRequest,
   StrideDashboardResponse,
 } from "@/types/stride";
 
@@ -78,6 +80,12 @@ export const strideApi = {
     );
   },
 
+  listConnectedJourneys(journeyId: number): Promise<JourneyResponse[]> {
+    return apiClient.get<JourneyResponse[]>(
+      `${BASE}/journeys/${encodeURIComponent(String(journeyId))}/connected`,
+    );
+  },
+
   /**
    * POST /stride/journeys
    * Create a new journey. Returns 201 with the created journey.
@@ -107,6 +115,24 @@ export const strideApi = {
   // ---------------------------------------------------------------------------
 
   /**
+   * POST /stride/journeys/{journey}/start
+   * Start a planned journey.
+   */
+  startJourney(journeyId: number): Promise<JourneyResponse> {
+    return apiClient.post<JourneyResponse>(
+      `${BASE}/journeys/${encodeURIComponent(String(journeyId))}/start`,
+      {},
+    );
+  },
+
+  restartJourney(journeyId: number): Promise<JourneyResponse> {
+    return apiClient.post<JourneyResponse>(
+      `${BASE}/journeys/${encodeURIComponent(String(journeyId))}/restart`,
+      {},
+    );
+  },
+
+  /**
    * POST /stride/journeys/{journey}/pause
    * Pause an active journey.
    */
@@ -129,17 +155,6 @@ export const strideApi = {
   },
 
   /**
-   * POST /stride/journeys/{journey}/complete
-   * Mark a journey as completed.
-   */
-  completeJourney(journeyId: number): Promise<JourneyResponse> {
-    return apiClient.post<JourneyResponse>(
-      `${BASE}/journeys/${encodeURIComponent(String(journeyId))}/complete`,
-      {},
-    );
-  },
-
-  /**
    * POST /stride/journeys/{journey}/archive
    * Archive a journey (preserves history).
    */
@@ -152,9 +167,9 @@ export const strideApi = {
 
   /**
    * POST /stride/journeys/{journey}/reopen
-   * Reopen a completed or archived journey back to active.
+   * Restore an archived journey to paused or completed.
    */
-  reopenJourney(journeyId: number): Promise<JourneyResponse> {
+  restoreJourney(journeyId: number): Promise<JourneyResponse> {
     return apiClient.post<JourneyResponse>(
       `${BASE}/journeys/${encodeURIComponent(String(journeyId))}/reopen`,
       {},
@@ -266,10 +281,12 @@ export const strideApi = {
   logProgress(
     journeyId: number,
     payload: ProgressCreateRequest,
+    operationId: string,
   ): Promise<ProgressEventResponse> {
     return apiClient.post<ProgressEventResponse>(
       `${BASE}/journeys/${encodeURIComponent(String(journeyId))}/progress`,
       payload,
+      { headers: { "Idempotency-Key": operationId } },
     );
   },
 
@@ -325,6 +342,28 @@ export const strideApi = {
     );
   },
 
+  editCheckpoint(
+    journeyId: number,
+    eventId: number,
+    payload: ProgressUpdateRequest,
+  ): Promise<ProgressEventResponse> {
+    return apiClient.patch<ProgressEventResponse>(
+      `${BASE}/journeys/${encodeURIComponent(String(journeyId))}/progress/${encodeURIComponent(String(eventId))}`,
+      payload,
+    );
+  },
+
+  rewindProgress(
+    journeyId: number,
+    eventId: number,
+    payload: RewindProgressRequest,
+  ): Promise<void> {
+    return apiClient.post<void>(
+      `${BASE}/journeys/${encodeURIComponent(String(journeyId))}/progress/${encodeURIComponent(String(eventId))}/rewind`,
+      payload,
+    );
+  },
+
   // ---------------------------------------------------------------------------
   // Statistics / analytics
   // ---------------------------------------------------------------------------
@@ -376,18 +415,38 @@ export const strideApi = {
   // Achievements
   // ---------------------------------------------------------------------------
 
+  getAchievementDetails(
+    journeyId: number,
+  ): Promise<JourneyAchievementDetailsResponse> {
+    return apiClient.get<JourneyAchievementDetailsResponse>(
+      `${BASE}/journeys/${encodeURIComponent(String(journeyId))}/achievements`,
+    );
+  },
+
+  refreshAchievements(journeyId: number): Promise<void> {
+    return apiClient.post<void>(
+      `${BASE}/journeys/${encodeURIComponent(String(journeyId))}/achievements/refresh`,
+      {},
+    );
+  },
+
   /**
    * GET /stride/achievements
    * Get all achievements across all journeys, or filter to a specific journey.
    *
    * @param journeyId - Optional journey numeric ID to filter achievements.
    */
-  getAchievements(journeyId?: number): Promise<AchievementResponse[]> {
-    const path =
-      journeyId !== undefined
-        ? `${BASE}/achievements?journey=${encodeURIComponent(String(journeyId))}`
-        : `${BASE}/achievements`;
-    return apiClient.get<AchievementResponse[]>(path);
+  getAchievements(
+    journeyId?: number,
+    includeLocked = false,
+  ): Promise<AchievementResponse[]> {
+    const search = new URLSearchParams();
+    if (journeyId !== undefined) search.set("journey", String(journeyId));
+    if (includeLocked) search.set("include_locked", "true");
+    const query = search.toString();
+    return apiClient.get<AchievementResponse[]>(
+      `${BASE}/achievements${query ? `?${query}` : ""}`,
+    );
   },
 
   // ---------------------------------------------------------------------------
