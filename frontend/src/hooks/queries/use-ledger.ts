@@ -15,16 +15,16 @@
  */
 
 import {
+  skipToken,
   useMutation,
   useQuery,
   useQueryClient,
-  type UseMutationResult,
 } from "@tanstack/react-query";
 import { ledgerApi } from "@/api/ledger";
 import { DASHBOARD_QUERY_KEY_BASE } from "@/hooks/queries/use-dashboard";
 import type {
+  BalanceAnalysisParams,
   DailyEntryBatchRecordRequest,
-  DailyEntryRecordRequest,
   DailyEntryResponse,
   DayEntryResponse,
   HistoryEntryResponse,
@@ -64,6 +64,23 @@ export const ledgerKeys = {
     mode: InsightsTrendMode;
   }) => ["ledger", "insights", "trend", params] as const,
 } as const;
+
+export function useLedgerRegistrationMomentum(referenceDate: string) {
+  return useQuery({
+    queryKey: [...ledgerKeys.insights, "registration-momentum", referenceDate],
+    queryFn: () => ledgerApi.getRegistrationMomentum(referenceDate),
+  });
+}
+
+export function useLedgerBalanceAnalysis(
+  params: BalanceAnalysisParams | undefined,
+) {
+  return useQuery({
+    queryKey: [...ledgerKeys.insights, "balance-analysis", params],
+    queryFn: params ? () => ledgerApi.getBalanceAnalysis(params) : skipToken,
+    enabled: Boolean(params?.commitmentIds.length),
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Utility: format a Date as "YYYY-MM-DD" without timezone shifting
@@ -221,45 +238,6 @@ export function useLedgerInsightsTrend(
 // ---------------------------------------------------------------------------
 // Mutations
 // ---------------------------------------------------------------------------
-
-/**
- * Record or update a YES/NO entry for a task.
- * Invalidates today, history, and stats caches on success.
- */
-export function useRecordEntry(todayDate: string) {
-  const queryClient = useQueryClient();
-
-  return useMutation<void, Error, DailyEntryRecordRequest>({
-    mutationFn: async (payload) => {
-      await ledgerApi.recordEntry(payload);
-    },
-    onSuccess: () => {
-      // Invalidate the affected queries
-      void queryClient.invalidateQueries({
-        queryKey: ledgerKeys.today(todayDate),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ["ledger", "history"],
-        exact: false,
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ["ledger", "stats"],
-        exact: false,
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ["ledger", "weekly-stats"],
-        exact: false,
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ledgerKeys.insights,
-        exact: false,
-      });
-      void queryClient.invalidateQueries({
-        queryKey: [DASHBOARD_QUERY_KEY_BASE],
-      });
-    },
-  }) as UseMutationResult<void, Error, DailyEntryRecordRequest>;
-}
 
 /**
  * Record all selected YES/NO entries for a date in one atomic request.

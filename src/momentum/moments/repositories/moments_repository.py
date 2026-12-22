@@ -162,6 +162,16 @@ class MomentsRepository:
             int(row[0]) for row in self._conn.execute("SELECT amount FROM moment_transactions")
         )
 
+    def total_for_source(self, context: str, key_prefix: str) -> int:
+        return sum(
+            int(row[0])
+            for row in self._conn.execute(
+                """SELECT amount FROM moment_transactions
+                   WHERE source_context = ? AND entitlement_key GLOB ?""",
+                (context, key_prefix + "*"),
+            )
+        )
+
     def history(self, limit: int, before_id: int | None) -> list[MomentPosting]:
         """Read older postings by descending insertion ID, independent of effective time."""
         if before_id is None:

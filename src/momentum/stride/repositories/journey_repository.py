@@ -53,7 +53,6 @@ def _row_to_journey(row: sqlite3.Row) -> Journey:
         chapter_blueprint=row["chapter_blueprint"],
         completed_at=datetime.fromisoformat(row["completed_at"]) if row["completed_at"] else None,
         completion_event_id=row["completion_event_id"],
-        historical_goal_met=bool(row["historical_goal_met"]),
         boost_policy_version=int(row["boost_policy_version"]),
         started_at=datetime.fromisoformat(row["started_at"]) if row["started_at"] else None,
         restart_group_id=row["restart_group_id"],

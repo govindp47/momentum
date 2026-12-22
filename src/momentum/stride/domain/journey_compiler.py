@@ -121,17 +121,10 @@ class JourneyCompiler:
             pauses, (event.occurred_at.date() for event in self.events), as_of=as_of
         )
         self.target = effective_target(journey, len(chapters))
-        self._initial_value = Decimal(0)
-        if journey.is_milestone_based:
-            # Legacy milestones may be marked complete without a completion log.
-            represented = {event.milestone_id for event in events}
-            self._initial_value = Decimal(
-                sum(chapter.is_completed and chapter.id not in represented for chapter in chapters)
-            )
         self.total = (
             previous_total + self._event_value(appended)
             if appended is not None
-            else (self._timeline[-1] if self._timeline else self._initial_value)
+            else (self._timeline[-1] if self._timeline else Decimal(0))
         )
         if not isfinite(self.current_value):
             raise InvalidProgressValue("The combined progress exceeds the supported numeric range.")
@@ -139,7 +132,7 @@ class JourneyCompiler:
     @cached_property
     def _timeline(self) -> list[Decimal]:
         amounts = (self._event_value(event) for event in self.events)
-        return list(accumulate(amounts, initial=self._initial_value))[1:]
+        return list(accumulate(amounts))
 
     @cached_property
     def _indexes(self) -> dict[int, int]:
@@ -199,9 +192,9 @@ class JourneyCompiler:
         )
         return self.events[index] if index < len(self.events) else None
 
-    def compile(
+    def achievement_progress(
         self, journey: Journey, definitions: Sequence[AchievementDefinition]
-    ) -> JourneyCompilation:
+    ) -> list[AchievementProgress]:
         plan = EvaluationPlan(
             journey.start_date,
             journey.target_date,
@@ -210,7 +203,12 @@ class JourneyCompiler:
             journey.completed_at,
             self.as_of,
         )
-        progress = self._evaluate(definitions, plan) if definitions else []
+        return self._evaluate(definitions, plan) if definitions else []
+
+    def compile(
+        self, journey: Journey, definitions: Sequence[AchievementDefinition]
+    ) -> JourneyCompilation:
+        progress = self.achievement_progress(journey, definitions)
         ordered: list[tuple[int, CompiledReward]] = []
         if journey.is_count_based:
             for event in (self.appended,) if self.appended is not None else self.events:
@@ -220,7 +218,7 @@ class JourneyCompiler:
                     ordered.append((index, self._reward(key, StrideReward.CHAPTER, value)))
 
         for definition, result in zip(definitions, progress, strict=True):
-            if result.completed_at is None or definition.historical_completed_at is not None:
+            if result.completed_at is None:
                 continue
             criterion = definition.criterion
             kind = (
@@ -237,7 +235,7 @@ class JourneyCompiler:
         completed = journey.is_completed or (
             journey.is_archived and journey.archived_from_status == JourneyStatus.COMPLETED
         )
-        if completed and not journey.historical_goal_met and self.current_value >= self.target:
+        if completed and self.current_value >= self.target:
             ordered.append(
                 (
                     len(self.events),
@@ -253,12 +251,12 @@ class JourneyCompiler:
         )
 
     def _chapter_key(self, event: ProgressEvent) -> RewardKey | None:
-        if event.event_type != EventType.PROGRESS or event.historical_chapter_reward:
+        if event.event_type != EventType.PROGRESS:
             return None
         if event.milestone_id is None:
             return ("progress_event", event.id)
         chapter = self.chapters.get(event.milestone_id)
-        if chapter is not None and chapter.is_completed and not chapter.historical_completion:
+        if chapter is not None and chapter.is_completed:
             return ("milestone", chapter.id)
         return None
 
@@ -297,9 +295,7 @@ class JourneyCompiler:
         legacy = [d.criterion for d in definitions if isinstance(d.criterion, ThresholdCriterion)]
         logs = self._history.events
         results = iter(
-            evaluate_achievements_v1(legacy, logs, decimal_totals=True, calendar=self._calendar)
-            if legacy
-            else ()
+            evaluate_achievements_v1(legacy, logs, calendar=self._calendar) if legacy else ()
         )
         progress = []
         for definition in definitions:

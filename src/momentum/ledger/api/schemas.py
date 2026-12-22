@@ -6,6 +6,7 @@ from datetime import date, datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from momentum.ledger.domain.balance import Tone
 from momentum.ledger.domain.models import (
     DEFAULT_COMMITMENT_CATEGORY,
     CommitmentCategory,
@@ -192,6 +193,28 @@ class ErrorResponse(BaseModel):
     """Standard application error response."""
 
     detail: str
+
+
+class BalanceSignalResponse(BaseModel):
+    key: str
+    title: str
+    value: str
+    detail: str
+    tone: Tone
+    subject_id: int | None
+
+
+class BalanceAnalysisResponse(BaseModel):
+    score: float | None
+    level: str
+    highlights: list[BalanceSignalResponse]
+    unavailable_reason: str | None
+
+
+class RegistrationMomentumResponse(BaseModel):
+    current_streak: int
+    longest_streak: int
+    months: dict[str, int]
 
 
 # ---------------------------------------------------------------------------

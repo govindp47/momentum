@@ -32,7 +32,12 @@ from momentum.stride.domain.models import (
     ProgressSummary,
     StreakInfo,
 )
-from momentum.stride.services.achievement_service import JourneyAchievementDetails
+from momentum.stride.services.achievement_service import (
+    AchievementDetail,
+    CollectionTrophy,
+    JourneyAchievementDetails,
+)
+from momentum.stride.services.activity_service import ActivityEntry
 
 # ---------------------------------------------------------------------------
 # Journeys
@@ -463,6 +468,54 @@ def progress_response(event: ProgressEvent) -> ProgressEventResponse:
     )
 
 
+class TrailJourneyResponse(BaseModel):
+    id: int
+    name: str
+    category: JourneyCategory
+    unit: str | None
+
+
+class TrailEntryResponse(BaseModel):
+    id: str
+    journey: TrailJourneyResponse
+    day: date
+    title: str | None
+    event: ProgressEventResponse | None
+    milestone_name: str | None
+    achievements: int
+    moments: int
+
+
+class TrailPageResponse(BaseModel):
+    entries: list[TrailEntryResponse]
+    count: int
+    achievements: int
+    moments: int
+    next_offset: int | None
+
+
+class TrailCalendarResponse(BaseModel):
+    year: int
+    years: list[int]
+    entries: list[TrailEntryResponse]
+
+
+def trail_entry_response(entry: ActivityEntry) -> TrailEntryResponse:
+    journey = entry.journey
+    return TrailEntryResponse(
+        id=entry.id,
+        journey=TrailJourneyResponse(
+            id=journey.id, name=journey.name, category=journey.category, unit=journey.unit
+        ),
+        day=entry.day,
+        title=entry.title,
+        event=progress_response(entry.event) if entry.event is not None else None,
+        milestone_name=entry.milestone_name,
+        achievements=entry.achievements,
+        moments=entry.moments,
+    )
+
+
 def progress_summary_response(
     summary: ProgressSummary,
 ) -> ProgressSummaryResponse:
@@ -578,7 +631,6 @@ class AchievementDetailResponse(BaseModel):
     progress: WeeklyRhythmProgressResponse | AchievementProgressResponse
     completed_at: datetime | None
     completion_event_id: int | None
-    historical_completed_at: datetime | None
     moment_transaction_id: int | None
     moments_earned: int
 
@@ -597,49 +649,62 @@ class JourneyAchievementDetailsResponse(BaseModel):
     achievements: list[AchievementDetailResponse]
 
 
+class CollectionTrophyResponse(BaseModel):
+    award: AchievementResponse
+    detail: AchievementDetailResponse | None
+    earned_at: datetime | None
+
+
+def collection_trophy_response(trophy: CollectionTrophy) -> CollectionTrophyResponse:
+    detail = trophy.detail
+    return CollectionTrophyResponse(
+        award=achievement_response(trophy.award),
+        detail=achievement_detail_response(detail) if detail is not None else None,
+        earned_at=trophy.award.unlocked_at if detail is not None else None,
+    )
+
+
+def achievement_detail_response(item: AchievementDetail) -> AchievementDetailResponse:
+    d = item.definition
+    criterion = d.criterion
+    weekly = d.progress.weekly_activity
+    return AchievementDetailResponse(
+        id=d.id,
+        key=f"custom:{d.id}",
+        title=d.title,
+        description=d.description,
+        stone=d.stone,
+        position=d.position,
+        created_at=d.created_at,
+        criterion=(
+            LegacyCriterionResponse(kind=criterion.kind, threshold=criterion.threshold)
+            if isinstance(criterion, ThresholdCriterion)
+            else CatalogCriterionResponse(
+                criteria=criterion.criteria, chapter_ids=list(criterion.chapter_ids)
+            )
+        ),
+        progress=(
+            WeeklyRhythmProgressResponse(
+                value=d.progress.value,
+                target=item.required,
+                weekly_activity=WeeklyActivityProgressResponse(
+                    week_start=weekly.week_start, value=weekly.value, target=weekly.target
+                ),
+            )
+            if weekly is not None
+            else AchievementProgressResponse(value=d.progress.value, target=item.required)
+        ),
+        completed_at=d.progress.completed_at,
+        completion_event_id=d.progress.event_id,
+        moment_transaction_id=d.moment_transaction_id,
+        moments_earned=item.moments_earned,
+    )
+
+
 def achievement_details_response(
     details: JourneyAchievementDetails,
 ) -> JourneyAchievementDetailsResponse:
     progress = details.progress
-    achievements = []
-    for item in details.achievements:
-        d = item.definition
-        criterion = d.criterion
-        weekly = d.progress.weekly_activity
-        achievements.append(
-            AchievementDetailResponse(
-                id=d.id,
-                key=f"custom:{d.id}",
-                title=d.title,
-                description=d.description,
-                stone=d.stone,
-                position=d.position,
-                created_at=d.created_at,
-                criterion=(
-                    LegacyCriterionResponse(kind=criterion.kind, threshold=criterion.threshold)
-                    if isinstance(criterion, ThresholdCriterion)
-                    else CatalogCriterionResponse(
-                        criteria=criterion.criteria, chapter_ids=list(criterion.chapter_ids)
-                    )
-                ),
-                progress=(
-                    WeeklyRhythmProgressResponse(
-                        value=d.progress.value,
-                        target=item.required,
-                        weekly_activity=WeeklyActivityProgressResponse(
-                            week_start=weekly.week_start, value=weekly.value, target=weekly.target
-                        ),
-                    )
-                    if weekly is not None
-                    else AchievementProgressResponse(value=d.progress.value, target=item.required)
-                ),
-                completed_at=d.progress.completed_at,
-                completion_event_id=d.progress.event_id,
-                historical_completed_at=d.historical_completed_at,
-                moment_transaction_id=d.moment_transaction_id,
-                moments_earned=item.moments_earned,
-            )
-        )
     return JourneyAchievementDetailsResponse(
         journey_id=progress.journey.id,
         boost=BoostResponse(
@@ -649,5 +714,5 @@ def achievement_details_response(
             target_value=progress.target_value,
             achievement_moments=details.achievement_moments,
         ),
-        achievements=achievements,
+        achievements=[achievement_detail_response(item) for item in details.achievements],
     )

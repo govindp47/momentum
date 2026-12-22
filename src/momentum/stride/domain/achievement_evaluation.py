@@ -52,7 +52,7 @@ class AchievementLog:
 
 
 def event_order(event: AchievementLog) -> tuple[datetime, int]:
-    # Compare offset-bearing timestamps by instant. A legacy naive timestamp
+    # Compare offset-bearing timestamps by instant. A naive timestamp
     # retains its wall-clock coordinates on the same axis, independent of host TZ.
     stamp = event.occurred_at
     return (stamp if stamp.tzinfo is not None else stamp.replace(tzinfo=UTC), event.id)
@@ -62,7 +62,6 @@ def evaluate_achievements_v1(
     criteria: Sequence[ThresholdCriterion],
     logs: Iterable[AchievementLog],
     *,
-    decimal_totals: bool = False,
     calendar: JourneyCalendar | None = None,
 ) -> list[AchievementProgress]:
     """Index the first crossings once, then resolve each criterion in definition order."""
@@ -70,15 +69,10 @@ def evaluate_achievements_v1(
     best_logs: list[tuple[float, AchievementLog]] = []
     streaks: list[tuple[float, AchievementLog]] = []
     first_on_day: dict[int, AchievementLog] = {}
-    total = 0.0
     decimal_total = Decimal(0)
     for log in sorted(logs, key=event_order):
-        if decimal_totals:
-            decimal_total += Decimal(str(log.value))
-            total = float(decimal_total)
-        else:
-            total += log.value
-        totals.append((total, log))
+        decimal_total += Decimal(str(log.value))
+        totals.append((float(decimal_total), log))
         if not best_logs or log.value > best_logs[-1][0]:
             best_logs.append((log.value, log))
         day = log.occurred_at.date()

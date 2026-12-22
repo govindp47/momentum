@@ -1,16 +1,20 @@
 """Compile and reconcile a Stride journey inside its source write transaction."""
 
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
 
 from momentum.moments.domain.models import MomentPosting, MomentSource
 from momentum.moments.services.moments_service import MomentsService
-from momentum.stride.domain.enums import JourneyStatus
+from momentum.stride.domain.achievement_evaluation import ThresholdCriterion
+from momentum.stride.domain.catalog_evaluation import catalog_target
+from momentum.stride.domain.enums import EventType, JourneyStatus, MilestoneStatus
 from momentum.stride.domain.journey_compiler import (
     CompiledReward,
     JourneyCompiler,
     effective_target,
+    instant,
     log_order,
     needs_append_evaluation,
     progress_value,
@@ -45,6 +49,106 @@ class JourneyCompilationService:
         self._pauses = pauses
         self._clock = clock
         self._calendar_clock = calendar_clock
+
+    def preview_steps(self, journey: Journey, steps: list[int | None]) -> list[list[int]]:
+        """Evaluate proposed steps against the same criteria as a recorded log."""
+        projected: list[list[int]] = [[] for _ in steps]
+        if not steps or journey.is_archived or journey.is_completed:
+            return projected
+
+        chapters = (
+            self._milestones.list_for_journey(journey.id) if uses_named_chapters(journey) else []
+        )
+        events = self._events.list_for_journey(journey.id)
+        pauses = self._pauses.list_for_journey(journey.id)
+        now = self._calendar_clock().replace(microsecond=0)
+        last = max(events, key=log_order, default=None)
+        if last is not None and instant(last.occurred_at) > instant(now):
+            now = last.occurred_at
+        event_id = max((event.id for event in events), default=0)
+        amount = 1.0 if not journey.is_quantity_based else next(iter(journey.quick_add_values), 1.0)
+
+        definitions = [
+            definition
+            for definition in self._achievements.list_for_journey(journey.id)
+            if definition.progress.completed_at is None
+        ]
+        kinds = {
+            d.id: d.criterion.kind.value
+            if isinstance(d.criterion, ThresholdCriterion)
+            else d.criterion.criteria["kind"]
+            for d in definitions
+        }
+        candidates = [
+            d
+            for d in definitions
+            if kinds[d.id]
+            in {
+                "progress",
+                "total_progress",
+                "single_log",
+                "log_count",
+                "chapter",
+                "chapter_sequence",
+            }
+        ]
+        if not candidates:
+            return projected
+
+        current = JourneyCompiler(journey, chapters, events, now.date(), pauses=pauses)
+        for index, chapter_id in enumerate(steps, start=1):
+            if uses_named_chapters(journey):
+                if not any(chapter.id == chapter_id and chapter.is_pending for chapter in chapters):
+                    break
+                chapters = [
+                    replace(chapter, status=MilestoneStatus.COMPLETED, completed_at=now)
+                    if chapter.id == chapter_id
+                    else chapter
+                    for chapter in chapters
+                ]
+            events.append(
+                ProgressEvent(
+                    id=event_id + index,
+                    journey_id=journey.id,
+                    milestone_id=chapter_id,
+                    event_type=EventType.MILESTONE_COMPLETED
+                    if journey.is_milestone_based
+                    else EventType.PROGRESS,
+                    value=None if journey.is_duration_based else amount,
+                    duration_seconds=1 if journey.is_duration_based else None,
+                    occurred_at=now,
+                    note=None,
+                    created_at=now,
+                )
+            )
+            compiler = JourneyCompiler(journey, chapters, events, now.date(), pauses=pauses)
+            results = compiler.achievement_progress(journey, candidates)
+            unlocked = {
+                d.id
+                for d, result in zip(candidates, results, strict=True)
+                if result.completed_at is not None
+            }
+            projected[index - 1] = [d.id for d in candidates if d.id in unlocked]
+            candidates = [d for d in candidates if d.id not in unlocked]
+
+        if journey.is_quantity_based or journey.is_duration_based:
+            # Amounts are editable in the progress dialog. Preserve its open-ended goal hints.
+            for definition in candidates:
+                kind = kinds[definition.id]
+                criterion = definition.criterion
+                target = (
+                    criterion.threshold
+                    if isinstance(criterion, ThresholdCriterion)
+                    else catalog_target(criterion, current.target, journey.is_count_based)
+                )
+                if kind == "single_log" or (
+                    kind in {"progress", "total_progress"} and target > current.current_value
+                ):
+                    projected[0].append(definition.id)
+            order = {definition.id: index for index, definition in enumerate(definitions)}
+            projected[0].sort(key=order.__getitem__)
+
+        return projected
 
     def compile(
         self,

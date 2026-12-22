@@ -7,6 +7,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
 
+from momentum.moments.domain.models import MomentPosting
 from momentum.moments.domain.stride_policy import StrideReward, price_stride_reward
 from momentum.moments.services.moments_service import MomentsService
 from momentum.stride.domain.achievement_evaluation import ThresholdCriterion
@@ -21,6 +22,7 @@ from momentum.stride.domain.models import (
 from momentum.stride.repositories.achievement_repository import AchievementRepository
 from momentum.stride.repositories.journey_repository import JourneyRepository
 from momentum.stride.repositories.progress_repository import ProgressRepository
+from momentum.stride.services.reward_service import JourneyCompilationService
 from momentum.stride.services.stats_service import StatsService
 
 
@@ -232,6 +234,29 @@ class JourneyAchievementDetails:
     achievements: list[AchievementDetail]
 
 
+@dataclass(frozen=True, slots=True)
+class CollectionTrophy:
+    award: Achievement
+    detail: AchievementDetail | None = None
+
+
+def _achievement_detail(
+    definition: AchievementDefinition,
+    journey: Journey,
+    target: float,
+    postings: dict[int, MomentPosting],
+) -> AchievementDetail:
+    criterion = definition.criterion
+    required = (
+        criterion.threshold
+        if isinstance(criterion, ThresholdCriterion)
+        else catalog_target(criterion, target, journey.is_count_based)
+    )
+    posting_id = definition.moment_transaction_id
+    amount = postings[posting_id].amount if posting_id is not None else 0
+    return AchievementDetail(definition, required, amount)
+
+
 class AchievementService:
     """Evaluate available achievements and their current unlock state."""
 
@@ -243,6 +268,7 @@ class AchievementService:
         achievement_repo: AchievementRepository,
         read_transaction: Callable[[], AbstractContextManager[None]],
         moments: MomentsService,
+        compilation: JourneyCompilationService,
     ) -> None:
         self._journeys = journey_repo
         self._events = progress_repo
@@ -250,6 +276,12 @@ class AchievementService:
         self._achievement_definitions = achievement_repo
         self._read_transaction = read_transaction
         self._moments = moments
+        self._compilation = compilation
+
+    def preview_steps(self, journey_id: int, steps: list[int | None]) -> list[list[int]]:
+        with self._read_transaction():
+            journey = self._journeys.get_by_id(journey_id)
+            return self._compilation.preview_steps(journey, steps)
 
     def details(self, journey_id: int) -> JourneyAchievementDetails:
         """Read one consistent snapshot without replaying history or issuing per-award queries."""
@@ -275,18 +307,8 @@ class AchievementService:
                 policy.boost_bps,
                 policy.amount,
                 [
-                    AchievementDetail(
-                        d,
-                        d.criterion.threshold
-                        if isinstance(d.criterion, ThresholdCriterion)
-                        else catalog_target(
-                            d.criterion, progress.target_value, journey.is_count_based
-                        ),
-                        postings[d.moment_transaction_id].amount
-                        if d.moment_transaction_id is not None
-                        else 0,
-                    )
-                    for d in definitions
+                    _achievement_detail(definition, journey, progress.target_value, postings)
+                    for definition in definitions
                 ],
             )
 
@@ -314,6 +336,40 @@ class AchievementService:
 
         return achievements
 
+    def collection(self) -> list[CollectionTrophy]:
+        """Read built-in trophies, configured achievements and rewards together."""
+        with self._read_transaction():
+            definitions = self._achievement_definitions.list_all()
+            by_journey: dict[int, list[AchievementDefinition]] = {}
+            for definition in definitions:
+                by_journey.setdefault(definition.journey_id, []).append(definition)
+            postings = self._moments.get_many(
+                [
+                    d.moment_transaction_id
+                    for d in definitions
+                    if d.moment_transaction_id is not None
+                ]
+            )
+            trophies: list[CollectionTrophy] = []
+            for journey in self._journeys.list_all():
+                configured = by_journey.get(journey.id)
+                if not configured:
+                    trophies.extend(
+                        CollectionTrophy(award)
+                        for award in self._get_builtin_achievements(journey, include_locked=True)
+                    )
+                    continue
+                target = self._stats.get_progress(journey).target_value
+                trophies.extend(
+                    CollectionTrophy(
+                        self._build_custom_achievement(journey, definition),
+                        _achievement_detail(definition, journey, target, postings),
+                    )
+                    for definition in configured
+                )
+            trophies.extend(CollectionTrophy(award) for award in self._get_global_achievements())
+            return trophies
+
     def _get_journey_achievements(
         self,
         journey: Journey,
@@ -328,6 +384,11 @@ class AchievementService:
                 for definition in custom_definitions
             ]
 
+        return self._get_builtin_achievements(journey, include_locked=include_locked)
+
+    def _get_builtin_achievements(
+        self, journey: Journey, *, include_locked: bool
+    ) -> list[Achievement]:
         progress = self._stats.get_progress(journey)
         streak = self._stats.get_streak(journey)
 

@@ -2,7 +2,6 @@
  * TanStack Query hooks for all Stride server state.
  *
  * Query key conventions:
- *   ["stride", "dashboard"]
  *   ["stride", "journeys"]
  *   ["stride", "journeys", { status }]
  *   ["stride", "journey", journeyId]
@@ -19,20 +18,17 @@
  * shifts by timezone.
  *
  * Journey and progress writes invalidate the journey's queries, journey lists,
- * badge lists, Moments, and both dashboards.
+ * badge lists, Moments, and the Momentum dashboard.
  */
 
 import {
   queryOptions,
+  useInfiniteQuery,
   useMutation,
-  useQueries,
   useQuery,
   useQueryClient,
-  type UseQueryResult,
 } from "@tanstack/react-query";
-import { z } from "zod";
 import { strideApi } from "@/api/stride";
-import { JOURNEY_CATEGORIES } from "@/lib/journey-categories";
 import { DASHBOARD_QUERY_KEY_BASE } from "./use-dashboard";
 import { momentsKeys } from "./use-moments";
 import type {
@@ -53,7 +49,6 @@ import type {
   ProgressCreateRequest,
   ProgressEventResponse,
   ProgressUpdateRequest,
-  StrideDashboardResponse,
 } from "@/types/stride";
 
 // ---------------------------------------------------------------------------
@@ -84,8 +79,6 @@ export const strideKeys = {
   /** Root prefix — use for broad invalidation of all Stride queries. */
   all: ["stride"] as const,
 
-  // Dashboard
-  dashboard: () => ["stride", "dashboard"] as const,
   activityHistory: () => ["stride", "activity-history"] as const,
 
   // Journeys list (optionally filtered by status)
@@ -150,11 +143,7 @@ function invalidateAchievementRewards(
   queryClient: ReturnType<typeof useQueryClient>,
 ) {
   void queryClient.invalidateQueries({ queryKey: strideKeys.achievements() });
-  // Restart paged reads that may have passed page one before this write.
-  void Promise.all([
-    queryClient.cancelQueries({ queryKey: momentsKeys.journeyTotals() }),
-    queryClient.cancelQueries({ queryKey: momentsKeys.stridePostings() }),
-  ]).then(() => queryClient.invalidateQueries({ queryKey: momentsKeys.all }));
+  void queryClient.invalidateQueries({ queryKey: momentsKeys.all });
 }
 
 function invalidateAfterJourneyMutation(
@@ -168,21 +157,8 @@ function invalidateAfterJourneyMutation(
   void queryClient.invalidateQueries({
     queryKey: strideKeys.journey(journeyId),
   });
-  void queryClient.invalidateQueries({ queryKey: strideKeys.dashboard() });
   void queryClient.invalidateQueries({ queryKey: [DASHBOARD_QUERY_KEY_BASE] });
   invalidateAchievementRewards(queryClient);
-}
-
-// ---------------------------------------------------------------------------
-// Dashboard
-// ---------------------------------------------------------------------------
-
-/** Fetch the Stride dashboard: active journeys with progress, streak, today's activity. */
-export function useStrideDashboard() {
-  return useQuery<StrideDashboardResponse, Error>({
-    queryKey: strideKeys.dashboard(),
-    queryFn: () => strideApi.getDashboard(),
-  });
 }
 
 // ---------------------------------------------------------------------------
@@ -458,49 +434,34 @@ export function useProgressHistory(
   });
 }
 
-const exportedProgressEvent = z.object({
-  id: z.number(),
-  journey_id: z.number(),
-  milestone_id: z.number().nullable(),
-  event_type: z.enum(["progress", "milestone_completed"]),
-  value: z.number().nullable(),
-  duration_seconds: z.number().nullable(),
-  occurred_at: z.string(),
-  note: z.string().nullable(),
-  created_at: z.string(),
-});
+export function useStrideActivityHistory(
+  start: string,
+  end: string,
+  timezone: string,
+) {
+  return useInfiniteQuery({
+    queryKey: [...strideKeys.activityHistory(), start, end, timezone],
+    queryFn: ({ pageParam }) =>
+      strideApi.getActivity(start, end, timezone, pageParam),
+    initialPageParam: 0,
+    getNextPageParam: (lastPage) => lastPage.next_offset ?? undefined,
+  });
+}
 
-const exportedJourneyHistory = z.object({
-  journeys: z.array(
-    z.object({ progress_events: z.array(exportedProgressEvent) }),
-  ),
-});
-
-const exportedActivityHistory = z.object({
-  journeys: z.array(
-    z.object({
-      journey: z.object({
-        id: z.number(),
-        name: z.string(),
-        category: z.enum(JOURNEY_CATEGORIES),
-        unit: z.string().nullable(),
-      }),
-      milestones: z.array(z.object({ id: z.number(), name: z.string() })),
-      progress_events: z.array(exportedProgressEvent),
-    }),
-  ),
-});
-
-export type StrideActivityHistory = z.infer<typeof exportedActivityHistory>;
-
-export function useStrideActivityHistory() {
+export function useStrideActivityCalendar(
+  timezone: string,
+  referenceYear: number,
+  year?: number,
+) {
   return useQuery({
-    queryKey: strideKeys.activityHistory(),
-    queryFn: async () => {
-      // The export includes archived journeys and history beyond the per-journey limit.
-      const { content } = await strideApi.exportJson();
-      return exportedActivityHistory.parse(JSON.parse(content));
-    },
+    queryKey: [
+      ...strideKeys.activityHistory(),
+      "calendar",
+      timezone,
+      referenceYear,
+      year,
+    ],
+    queryFn: () => strideApi.getActivityCalendar(timezone, referenceYear, year),
   });
 }
 
@@ -508,53 +469,27 @@ export function useJourneyFullHistory(journeyId: number) {
   return useQuery({
     queryKey: [...strideKeys.journey(journeyId), "full-history"],
     enabled: journeyId > 0,
-    queryFn: async ({ signal }) => {
-      const limit = 500;
-      const recent = await strideApi.getProgressHistory(journeyId, { limit });
-      if (recent.length < limit) return recent;
-
-      signal.throwIfAborted();
-      // A single date can contain more entries than the history endpoint returns.
-      const { content } = await strideApi.exportJson(journeyId);
-      const [record] = exportedJourneyHistory.parse(
-        JSON.parse(content),
-      ).journeys;
-      if (!record) throw new Error("Journey history is unavailable.");
-      return record.progress_events;
-    },
-    select: (events) =>
-      [...events].sort(
-        (a, b) =>
-          Date.parse(a.occurred_at) - Date.parse(b.occurred_at) || a.id - b.id,
-      ),
+    queryFn: () => strideApi.getCheckpoints(journeyId),
   });
 }
 
-/** Find every year with activity without limiting the result to recent logs. */
 export function useJourneyActivityYears(journeyId: number) {
-  return useQuery<number[], Error>({
+  return useQuery({
     queryKey: [...strideKeys.journey(journeyId), "activity-years"],
     enabled: journeyId > 0,
-    queryFn: async ({ signal }) => {
-      const years: number[] = [];
-      let endDate: string | undefined;
-      while (true) {
-        signal.throwIfAborted();
-        const events = await strideApi.getProgressHistory(journeyId, {
-          limit: 1,
-          ...(endDate ? { endDate } : {}),
-        });
-        const event = events[0];
-        if (!event) break;
-        // The calendar API groups timestamps by SQLite's UTC date.
-        const year = new Date(event.occurred_at).getUTCFullYear();
-        if (!Number.isFinite(year) || year < 1900 || year > 9999) break;
-        years.push(year);
-        if (year === 1900) break;
-        endDate = `${year - 1}-12-31`;
-      }
-      return years;
-    },
+    queryFn: () => strideApi.getActivityYears(journeyId),
+  });
+}
+
+export function usePreviewJourneyRewind() {
+  return useMutation({
+    mutationFn: ({
+      journeyId,
+      eventId,
+    }: {
+      journeyId: number;
+      eventId: number;
+    }) => strideApi.previewRewind(journeyId, eventId),
   });
 }
 
@@ -716,23 +651,6 @@ export function useAchievementDetails(journeyId?: number) {
   return useQuery(achievementDetailOptions(journeyId));
 }
 
-function combineActivityDetails(
-  queries: UseQueryResult<JourneyAchievementDetailsResponse, Error>[],
-) {
-  return {
-    data: queries.flatMap((query) => query.data ?? []),
-    pending: queries.some((query) => query.isPending),
-    errors: queries.filter((query) => !query.data && query.isError),
-  };
-}
-
-export function useActivityAchievementDetails(journeyIds: number[]) {
-  return useQueries({
-    queries: journeyIds.map((id) => achievementDetailOptions(id)),
-    combine: combineActivityDetails,
-  });
-}
-
 export function useRefreshAchievements() {
   const queryClient = useQueryClient();
   return useMutation<void, Error, number>({
@@ -755,30 +673,26 @@ export function useAchievements(journeyId?: number, includeLocked = false) {
   return useQuery(achievementOptions(journeyId, includeLocked));
 }
 
-export function useAchievementCollection(includeLegacyLocks: boolean) {
-  const collection = useAchievements();
-  const journeys = useJourneys();
-  const configuredIds = new Set(
-    (collection.data ?? []).flatMap(({ key, journey_id }) =>
-      key.startsWith("custom:") && journey_id !== null ? [journey_id] : [],
-    ),
-  );
-  // The global list includes configured locks. Legacy locks require a journey scope.
-  const legacyQueries = useQueries({
-    queries:
-      includeLegacyLocks && collection.data
-        ? (journeys.data ?? [])
-            .filter(({ id }) => !configuredIds.has(id))
-            .map(({ id }) => achievementOptions(id, true))
-        : [],
+export function useAchievementCollection() {
+  return useQuery({
+    queryKey: [...strideKeys.achievements(), "collection"],
+    queryFn: () => strideApi.getAchievementCollection(),
   });
-  const details = useQueries({
-    queries: Array.from(configuredIds, (id) => achievementDetailOptions(id)),
+}
+
+export function useReviewJourneyAchievements() {
+  return useMutation({ mutationFn: strideApi.reviewJourneyAchievements });
+}
+
+export function useAchievementPreview(
+  journeyId: number,
+  steps: (number | undefined)[],
+) {
+  return useQuery({
+    queryKey: [...strideKeys.journey(journeyId), "achievement-preview", steps],
+    queryFn: () => strideApi.getAchievementPreview(journeyId, steps),
+    enabled: journeyId > 0 && steps.length > 0,
   });
-  const detailsByJourney = new Map(
-    Array.from(configuredIds, (id, index) => [id, details[index]!] as const),
-  );
-  return { collection, journeys, legacyQueries, detailsByJourney };
 }
 
 // ---------------------------------------------------------------------------

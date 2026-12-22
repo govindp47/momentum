@@ -385,25 +385,29 @@ export interface CalendarResponse {
   activity: DailyActivityResponse[];
 }
 
-// ---------------------------------------------------------------------------
-// Dashboard (Stride-specific)
-// ---------------------------------------------------------------------------
-
-/** Per-journey summary shown on the Stride dashboard. */
-export interface DashboardJourneyResponse {
-  journey: JourneyResponse;
-  progress: ProgressSummaryResponse;
-  streak: StreakResponse;
+export interface TrailEntryResponse {
+  id: string;
+  journey: Pick<JourneyResponse, "id" | "name" | "category" | "unit">;
+  day: string;
+  title: string | null;
+  event: ProgressEventResponse | null;
+  milestone_name: string | null;
+  achievements: number;
+  moments: number;
 }
 
-/**
- * Stride dashboard response from GET /api/v1/stride/dashboard.
- *
- * today_activity keys are journey IDs as strings (JSON object keys are always strings).
- */
-export interface StrideDashboardResponse {
-  journeys: DashboardJourneyResponse[];
-  today_activity: Record<string, DailyActivityResponse>;
+export interface TrailPageResponse {
+  entries: TrailEntryResponse[];
+  count: number;
+  achievements: number;
+  moments: number;
+  next_offset: number | null;
+}
+
+export interface TrailCalendarResponse {
+  year: number;
+  years: number[];
+  entries: TrailEntryResponse[];
 }
 
 // ---------------------------------------------------------------------------
@@ -448,6 +452,12 @@ export interface JourneyAchievementDetailsResponse {
   achievements: AchievementDetailResponse[];
 }
 
+export interface CollectionTrophyResponse {
+  award: AchievementResponse;
+  detail: AchievementDetailResponse | null;
+  earned_at: string | null;
+}
+
 export interface AchievementDetailResponse {
   id: number;
   key: string;
@@ -466,7 +476,6 @@ export interface AchievementDetailResponse {
   };
   completed_at: string | null;
   completion_event_id: number | null;
-  historical_completed_at: string | null;
   moment_transaction_id: number | null;
   moments_earned: number;
 }

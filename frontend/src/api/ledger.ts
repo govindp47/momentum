@@ -10,8 +10,9 @@
 
 import { apiClient } from "./client";
 import type {
+  BalanceAnalysisParams,
+  BalanceAnalysisResponse,
   DailyEntryBatchRecordRequest,
-  DailyEntryRecordRequest,
   DailyEntryResponse,
   DayEntryResponse,
   HistoryEntryResponse,
@@ -19,6 +20,7 @@ import type {
   InsightsTrendMode,
   InsightsTrendResponse,
   OverallStatsResponse,
+  RegistrationMomentumResponse,
   TaskCreateRequest,
   TaskResponse,
   TaskStatsResponse,
@@ -92,14 +94,6 @@ export const ledgerApi = {
   // ---------------------------------------------------------------------------
   // Tracking / Entries
   // ---------------------------------------------------------------------------
-
-  /**
-   * Record or update a YES/NO entry for a task on a specific date.
-   * date must be "YYYY-MM-DD".
-   */
-  recordEntry(payload: DailyEntryRecordRequest): Promise<DailyEntryResponse> {
-    return apiClient.post<DailyEntryResponse>(`${BASE}/entries`, payload);
-  },
 
   /**
    * Record or update multiple YES/NO entries atomically for one date.
@@ -195,6 +189,31 @@ export const ledgerApi = {
     );
     return apiClient.get<InsightsSummaryResponse>(
       `${BASE}/insights/summary?${search.toString()}`,
+    );
+  },
+
+  getRegistrationMomentum(referenceDate: string) {
+    const search = new URLSearchParams({ reference_date: referenceDate });
+    return apiClient.get<RegistrationMomentumResponse>(
+      `${BASE}/insights/registration-momentum?${search}`,
+    );
+  },
+
+  getBalanceAnalysis(params: BalanceAnalysisParams) {
+    const search = new URLSearchParams({
+      start_date: params.startDate,
+      end_date: params.endDate,
+    });
+    if (params.mode) search.set("mode", params.mode);
+    if (params.referenceDate)
+      search.set("reference_date", params.referenceDate);
+    if (params.trendYear !== undefined)
+      search.set("trend_year", String(params.trendYear));
+    params.commitmentIds.forEach((id) =>
+      search.append("commitment_id", String(id)),
+    );
+    return apiClient.get<BalanceAnalysisResponse>(
+      `${BASE}/insights/balance-analysis?${search}`,
     );
   },
 

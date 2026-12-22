@@ -13,6 +13,7 @@ from momentum.api.dependencies import (
     get_ledger_tracking_service,
 )
 from momentum.ledger.api.schemas import (
+    BalanceAnalysisResponse,
     DailyEntryBatchRecordRequest,
     DailyEntryRecordRequest,
     DailyEntryResponse,
@@ -22,6 +23,7 @@ from momentum.ledger.api.schemas import (
     InsightsSummaryResponse,
     InsightsTrendResponse,
     OverallStatsResponse,
+    RegistrationMomentumResponse,
     TaskCreateRequest,
     TaskResponse,
     TaskStatsResponse,
@@ -416,6 +418,42 @@ def get_insights_summary(
         _raise_http_error(exc)
 
     return insights_summary_response(summary)
+
+
+@router.get("/insights/registration-momentum", response_model=RegistrationMomentumResponse)
+def get_registration_momentum(
+    reference_date: date,
+    service: StatsService = Depends(get_ledger_stats_service),
+) -> RegistrationMomentumResponse:
+    return RegistrationMomentumResponse.model_validate(
+        service.registration_momentum(reference_date), from_attributes=True
+    )
+
+
+@router.get("/insights/balance-analysis", response_model=BalanceAnalysisResponse)
+def get_balance_analysis(
+    commitment_ids: Annotated[
+        list[int], Query(alias="commitment_id", min_length=1, max_length=500)
+    ],
+    start_date: date,
+    end_date: date,
+    mode: InsightsTrendMode = InsightsTrendMode.MONTHLY,
+    reference_date: date | None = None,
+    trend_year: Annotated[int | None, Query(ge=1, le=9999)] = None,
+    service: StatsService = Depends(get_ledger_stats_service),
+) -> BalanceAnalysisResponse:
+    try:
+        analysis = service.balance_analysis(
+            commitment_ids,
+            start_date,
+            end_date,
+            mode=mode,
+            reference_date=reference_date,
+            trend_year=trend_year,
+        )
+    except LifeLedgerError as exc:
+        _raise_http_error(exc)
+    return BalanceAnalysisResponse.model_validate(analysis, from_attributes=True)
 
 
 @router.get(

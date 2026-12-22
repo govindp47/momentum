@@ -7,12 +7,15 @@ from collections.abc import Buffer, Generator, Iterable, Iterator, Mapping, Sequ
 from contextlib import contextmanager
 from pathlib import Path
 from threading import RLock, get_ident
+from time import monotonic, sleep
 from typing import cast
 
 from momentum.storage.migrations import run_migrations
 
 type _SQLiteValue = str | Buffer | int | float | None
 type _SQLiteParameters = Sequence[_SQLiteValue] | Mapping[str, _SQLiteValue]
+
+_BUSY_TIMEOUT_SECONDS = 5.0
 
 
 class _LockedCursor:
@@ -125,9 +128,19 @@ class _LockedConnection(sqlite3.Connection):
 def _configure_connection(conn: sqlite3.Connection) -> None:
     """Apply Momentum's standard SQLite connection configuration."""
     conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute(f"PRAGMA busy_timeout = {int(_BUSY_TIMEOUT_SECONDS * 1000)}")
+    # Simultaneous first opens can fail immediately while another connection switches to WAL.
+    deadline = monotonic() + _BUSY_TIMEOUT_SECONDS
+    while True:
+        try:
+            conn.execute("PRAGMA journal_mode = WAL").fetchone()
+            break
+        except sqlite3.OperationalError as exc:
+            remaining = deadline - monotonic()
+            if exc.sqlite_errorcode != sqlite3.SQLITE_BUSY or remaining <= 0:
+                raise
+            sleep(min(remaining, 0.01))
     conn.execute("PRAGMA synchronous = NORMAL")
-    conn.execute("PRAGMA busy_timeout = 5000")
 
     conn.row_factory = sqlite3.Row
 
@@ -166,7 +179,7 @@ class Database:
 
         conn = sqlite3.connect(
             self._db_path,
-            timeout=5.0,
+            timeout=_BUSY_TIMEOUT_SECONDS,
             isolation_level=None,
             check_same_thread=False,
             factory=_LockedConnection,

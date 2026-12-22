@@ -423,15 +423,7 @@ class ProgressService:
             if journey.is_archived:
                 raise JourneyArchived(journey.name)
 
-            checkpoint = self._events.get_by_id(event_id)
-            if checkpoint.journey_id != journey_id:
-                raise ProgressEventNotFound(event_id)
-            cutoff = log_order(checkpoint)
-            events = [
-                event
-                for event in self._events.list_for_journey(journey.id)
-                if log_order(event) >= cutoff
-            ]
+            events = self._rewind_events(journey.id, event_id)
             if len(events) != len(expected_ids) or {event.id for event in events} != set(
                 expected_ids
             ):
@@ -440,6 +432,28 @@ class ProgressService:
             for event in events:
                 self._delete_event(event, journey)
             self._compilation.compile(journey)
+
+    def get_checkpoints(self, journey_id: int) -> list[ProgressEvent]:
+        return sorted(self.get_history(journey_id), key=log_order)
+
+    def preview_rewind(self, journey_id: int, event_id: int) -> list[int]:
+        journey = self._journeys.get_by_id(journey_id)
+        if journey.is_archived:
+            raise JourneyArchived(journey.name)
+        return [event.id for event in self._rewind_events(journey.id, event_id)]
+
+    def _rewind_events(self, journey_id: int, event_id: int) -> list[ProgressEvent]:
+        checkpoint = self._events.get_by_id(event_id)
+        if checkpoint.journey_id != journey_id:
+            raise ProgressEventNotFound(event_id)
+        cutoff = log_order(checkpoint)
+        return [
+            event
+            for event in sorted(
+                self._events.list_for_journey(journey_id), key=log_order, reverse=True
+            )
+            if log_order(event) >= cutoff
+        ]
 
     def _delete_event(self, event: ProgressEvent, journey: Journey) -> None:
         if event.milestone_id is not None:

@@ -272,3 +272,64 @@ def test_trend_uses_a_previous_calendar_year_and_lists_entry_years(
     assert body["series"][0]["points"][0]["end_date"] == "2023-01-31"
     assert body["series"][0]["points"][-1]["start_date"] == "2023-12-01"
     assert body["series"][0]["points"][-1]["end_date"] == "2023-12-31"
+
+
+def test_backend_balance_and_registration_keep_distinct_ledger_counts(ledger_app: FastAPI) -> None:
+    with TestClient(ledger_app) as client:
+        balance_url = "/api/v1/ledger/insights/balance-analysis"
+        registration_url = "/api/v1/ledger/insights/registration-momentum"
+        assert client.get(registration_url).status_code == 401
+        _authenticate(client)
+        walk = _create_task(client, "Walk", "health_fitness")
+        read = _create_task(client, "Read", "reading_knowledge")
+        for item in [
+            (walk, "2024-01-03", True),
+            (read, "2024-02-04", True),
+            (walk, "2024-02-28", True),
+            (read, "2024-02-29", True),
+            (walk, "2024-03-01", False),
+        ]:
+            task, day, done = item
+            assert (
+                client.post(
+                    "/api/v1/ledger/entries",
+                    json={"task_id": task, "date": day, "completed": done},
+                ).status_code
+                == 200
+            )
+
+        response = client.get(registration_url, params={"reference_date": "2024-03-02"})
+        assert response.status_code == 200, response.text
+        assert response.json() == {
+            "current_streak": 3,
+            "longest_streak": 3,
+            "months": {"2024-01": 1, "2024-02": 3, "2024-03": 1},
+        }
+
+        params = [
+            ("commitment_id", str(walk)),
+            ("commitment_id", str(read)),
+            ("start_date", "2024-02-28"),
+            ("end_date", "2024-03-01"),
+        ]
+        response = client.get(balance_url, params=params)
+        assert response.status_code == 200, response.text
+        assert response.json()["score"] == 100
+        assert response.json()["highlights"][0]["key"] == "thirty-day-rhythm"
+        assert len(response.json()["highlights"]) == 5
+
+        response = client.get(
+            balance_url,
+            params=[
+                ("commitment_id", str(walk)),
+                ("commitment_id", str(read)),
+                ("start_date", "2024-01-01"),
+                ("end_date", "2024-03-31"),
+                ("mode", "cumulative"),
+                ("trend_year", "2024"),
+                ("reference_date", "2025-01-31"),
+            ],
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["score"] == 100
+        assert response.json()["highlights"][0]["detail"] == "100/100 across 3 months"

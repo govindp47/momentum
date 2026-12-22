@@ -9,29 +9,30 @@ from momentum.config import AppConfig
 from momentum.storage.database import Database
 from momentum.stride.domain.enums import TrackingMethod
 from momentum.stride.domain.models import Journey
-from momentum.stride.repositories.journey_repository import JourneyRepository
 from momentum.stride.repositories.milestone_repository import MilestoneRepository
-from momentum.stride.repositories.progress_repository import ProgressRepository
 from momentum.stride.services.journey_service import JourneyService
 from momentum.stride.services.progress_service import ProgressService
 from momentum.stride.services.stats_service import DateRange, StatsService
 
-
-def _progress_service(db: Database) -> ProgressService:
-    return AppContext(AppConfig(db.db_path.parent, db.db_path), db).stride_progress_service
+REFERENCE_TIME = datetime(2026, 12, 1, 12)
 
 
-def _stats_service(db: Database) -> StatsService:
-    """Create a StatsService using the application repositories."""
-    return StatsService(
-        JourneyRepository(db.conn),
-        MilestoneRepository(db.conn),
-        ProgressRepository(db.conn),
+def _stride_context(db: Database) -> AppContext:
+    return AppContext(
+        AppConfig(db.db_path.parent, db.db_path), db, stride_clock=lambda: REFERENCE_TIME
     )
 
 
+def _progress_service(db: Database) -> ProgressService:
+    return _stride_context(db).stride_progress_service
+
+
+def _stats_service(db: Database) -> StatsService:
+    return _stride_context(db).stride_stats_service
+
+
 def _journey_service(db: Database) -> JourneyService:
-    return AppContext(AppConfig(db.db_path.parent, db.db_path), db).stride_journey_service
+    return _stride_context(db).stride_journey_service
 
 
 class TestProgressCalculation:
@@ -172,7 +173,7 @@ class TestStreaks:
         progress_service = _progress_service(db)
         stats_service = _stats_service(db)
 
-        today = date.today()
+        today = REFERENCE_TIME.date()
 
         for offset in range(4, -1, -1):
             day = today - timedelta(days=offset)
@@ -203,7 +204,7 @@ class TestStreaks:
         progress_service = _progress_service(db)
         stats_service = _stats_service(db)
 
-        today = date.today()
+        today = REFERENCE_TIME.date()
 
         for offset in (6, 5, 2, 1, 0):
             day = today - timedelta(days=offset)
@@ -309,7 +310,7 @@ class TestPace:
         progress_service = _progress_service(db)
         stats_service = _stats_service(db)
 
-        today = date.today()
+        today = REFERENCE_TIME.date()
 
         journey = journey_service.create_journey(
             name="Dated Journey",
@@ -344,7 +345,7 @@ class TestPace:
         progress_service = _progress_service(db)
         stats_service = _stats_service(db)
 
-        today = date.today()
+        today = REFERENCE_TIME.date()
 
         journey = journey_service.create_journey(
             name="Complete",

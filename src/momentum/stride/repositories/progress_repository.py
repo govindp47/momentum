@@ -26,7 +26,6 @@ def _row_to_event(row: sqlite3.Row) -> ProgressEvent:
         occurred_at=datetime.fromisoformat(row["occurred_at"]),
         note=row["note"],
         created_at=datetime.fromisoformat(row["created_at"]),
-        historical_chapter_reward=bool(row["historical_chapter_reward"]),
     )
 
 
@@ -463,6 +462,21 @@ class ProgressRepository:
             (journey_id,),
         )
         return [date.fromisoformat(row["day"]) for row in rows]
+
+    def activity_years(self, journey_id: int) -> list[int]:
+        rows = self._conn.execute(
+            """SELECT DISTINCT CAST(strftime('%Y', occurred_at) AS INTEGER) AS year
+               FROM progress_events WHERE journey_id = ? AND year BETWEEN 1900 AND 9999
+               ORDER BY year DESC""",
+            (journey_id,),
+        )
+        return [int(row["year"]) for row in rows]
+
+    def list_activity_events(self) -> list[ProgressEvent]:
+        return [
+            _row_to_event(row)
+            for row in self._conn.execute("SELECT * FROM progress_events ORDER BY id")
+        ]
 
     def has_history(self, journey_id: int) -> bool:
         """Check for either kind of recorded checkpoint."""

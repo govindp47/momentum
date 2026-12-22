@@ -17,6 +17,7 @@ from fastapi.responses import Response
 
 from momentum.api.dependencies import (
     get_stride_achievement_service,
+    get_stride_activity_service,
     get_stride_export_service,
     get_stride_journey_service,
     get_stride_milestone_service,
@@ -28,6 +29,7 @@ from momentum.stride.api.schemas import (
     AchievementResponse,
     CalendarResponse,
     CatalogAchievementCreateRequest,
+    CollectionTrophyResponse,
     DailyActivityResponse,
     DashboardJourneyResponse,
     DashboardResponse,
@@ -46,9 +48,12 @@ from momentum.stride.api.schemas import (
     ProgressEventResponse,
     ProgressUpdateRequest,
     RewindProgressRequest,
+    TrailCalendarResponse,
+    TrailPageResponse,
     achievement_details_response,
     achievement_response,
     activity_response,
+    collection_trophy_response,
     journey_response,
     milestone_response,
     pace_response,
@@ -56,6 +61,7 @@ from momentum.stride.api.schemas import (
     progress_summary_response,
     stats_response,
     streak_response,
+    trail_entry_response,
 )
 from momentum.stride.domain.enums import JourneyStatus
 from momentum.stride.domain.errors import (
@@ -81,6 +87,7 @@ from momentum.stride.domain.errors import (
 )
 from momentum.stride.domain.models import AchievementDraft, CatalogAchievementDraft
 from momentum.stride.services.achievement_service import AchievementService
+from momentum.stride.services.activity_service import ActivityService
 from momentum.stride.services.export_service import ExportService
 from momentum.stride.services.journey_service import JourneyService
 from momentum.stride.services.milestone_service import MilestoneService
@@ -187,6 +194,40 @@ def list_journeys(
         _raise_http_error(exc)
 
 
+def _achievement_drafts(
+    request: JourneyCreateRequest,
+) -> list[AchievementDraft | CatalogAchievementDraft]:
+    return [
+        CatalogAchievementDraft(item.title, item.description, item.stone, item.criteria)
+        if isinstance(item, CatalogAchievementCreateRequest)
+        else AchievementDraft(
+            item.title, item.description, item.condition, item.threshold, item.stone
+        )
+        for item in request.achievements or []
+    ]
+
+
+@router.post("/journeys/review-achievements", status_code=status.HTTP_204_NO_CONTENT)
+def review_journey_achievements(
+    request: JourneyCreateRequest,
+    service: JourneyService = Depends(get_stride_journey_service),
+) -> Response:
+    try:
+        service.review_achievements(
+            tracking_method=request.tracking_method,
+            target_value=request.target_value,
+            start_date=request.start_date,
+            target_date=request.target_date,
+            chapter_mode=request.chapter_mode,
+            chapter_names=request.chapter_names,
+            chapter_blueprint=request.chapter_blueprint,
+            achievements=_achievement_drafts(request),
+        )
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+    except StrideError as exc:
+        _raise_http_error(exc)
+
+
 @router.post(
     "/journeys",
     response_model=JourneyResponse,
@@ -211,22 +252,7 @@ def create_journey(
             chapter_mode=request.chapter_mode,
             chapter_names=request.chapter_names,
             chapter_blueprint=request.chapter_blueprint,
-            achievements=(
-                [
-                    CatalogAchievementDraft(item.title, item.description, item.stone, item.criteria)
-                    if isinstance(item, CatalogAchievementCreateRequest)
-                    else AchievementDraft(
-                        title=item.title,
-                        description=item.description,
-                        condition=item.condition,
-                        threshold=item.threshold,
-                        stone=item.stone,
-                    )
-                    for item in request.achievements
-                ]
-                if request.achievements is not None
-                else None
-            ),
+            achievements=_achievement_drafts(request),
         )
         return journey_response(journey)
     except StrideError as exc:
@@ -721,6 +747,29 @@ def rewind_progress(
         _raise_http_error(exc)
 
 
+@router.get("/journeys/{journey_id}/progress/{event_id}/rewind", response_model=list[int])
+def preview_rewind(
+    journey_id: int,
+    event_id: int,
+    service: ProgressService = Depends(get_stride_progress_service),
+) -> list[int]:
+    try:
+        return service.preview_rewind(journey_id, event_id)
+    except StrideError as exc:
+        _raise_http_error(exc)
+
+
+@router.get("/journeys/{journey_id}/checkpoints", response_model=list[ProgressEventResponse])
+def get_checkpoints(
+    journey_id: int,
+    service: ProgressService = Depends(get_stride_progress_service),
+) -> list[ProgressEventResponse]:
+    try:
+        return [progress_response(event) for event in service.get_checkpoints(journey_id)]
+    except StrideError as exc:
+        _raise_http_error(exc)
+
+
 # ---------------------------------------------------------------------------
 # Statistics
 # ---------------------------------------------------------------------------
@@ -841,6 +890,68 @@ def get_calendar(
         _raise_http_error(exc)
 
 
+@router.get("/activity", response_model=TrailPageResponse)
+def get_activity_page(
+    start_date: date,
+    end_date: date,
+    timezone: Annotated[str, Query(max_length=100)],
+    service: ActivityService = Depends(get_stride_activity_service),
+    limit: Annotated[int, Query(ge=1, le=200)] = 40,
+    offset: Annotated[int, Query(ge=0, le=MAX_INTEGER)] = 0,
+) -> TrailPageResponse:
+    try:
+        page = service.page(timezone, start_date, end_date, limit=limit, offset=offset)
+        return TrailPageResponse(
+            entries=[trail_entry_response(entry) for entry in page.entries],
+            count=page.count,
+            achievements=page.achievements,
+            moments=page.moments,
+            next_offset=page.next_offset,
+        )
+    except StrideError as exc:
+        _raise_http_error(exc)
+
+
+@router.get("/activity/calendar", response_model=TrailCalendarResponse)
+def get_activity_calendar(
+    timezone: Annotated[str, Query(max_length=100)],
+    reference_year: Annotated[int, Query(ge=1, le=9999)],
+    service: ActivityService = Depends(get_stride_activity_service),
+    year: Annotated[int | None, Query(ge=1, le=9999)] = None,
+) -> TrailCalendarResponse:
+    try:
+        data = service.calendar(timezone, year, reference_year)
+        return TrailCalendarResponse(
+            year=data.year,
+            years=data.years,
+            entries=[trail_entry_response(entry) for entry in data.entries],
+        )
+    except StrideError as exc:
+        _raise_http_error(exc)
+
+
+@router.get("/journeys/{journey_id}/moments-total", response_model=int)
+def get_journey_moments(
+    journey_id: int, service: ActivityService = Depends(get_stride_activity_service)
+) -> int:
+    try:
+        return service.journey_moments(journey_id)
+    except StrideError as exc:
+        _raise_http_error(exc)
+
+
+@router.get("/journeys/{journey_id}/activity-years", response_model=list[int])
+def get_activity_years(
+    journey_id: int,
+    journey_service: JourneyService = Depends(get_stride_journey_service),
+    stats_service: StatsService = Depends(get_stride_stats_service),
+) -> list[int]:
+    try:
+        return stats_service.get_activity_years(journey_service.get_journey(journey_id))
+    except StrideError as exc:
+        _raise_http_error(exc)
+
+
 @router.get(
     "/dashboard",
     response_model=DashboardResponse,
@@ -915,6 +1026,13 @@ def get_achievements(
 # ---------------------------------------------------------------------------
 
 
+@router.get("/achievements/collection", response_model=list[CollectionTrophyResponse])
+def get_achievement_collection(
+    service: AchievementService = Depends(get_stride_achievement_service),
+) -> list[CollectionTrophyResponse]:
+    return [collection_trophy_response(trophy) for trophy in service.collection()]
+
+
 @router.get("/journeys/{journey_id}/achievements", response_model=JourneyAchievementDetailsResponse)
 def get_achievement_details(
     journey_id: Annotated[int, PathParam(gt=0, le=MAX_INTEGER)],
@@ -922,6 +1040,20 @@ def get_achievement_details(
 ) -> JourneyAchievementDetailsResponse:
     try:
         return achievement_details_response(service.details(journey_id))
+    except StrideError as exc:
+        _raise_http_error(exc)
+
+
+@router.get("/journeys/{journey_id}/achievement-preview", response_model=list[list[int]])
+def preview_journey_steps(
+    journey_id: Annotated[int, PathParam(gt=0, le=MAX_INTEGER)],
+    steps: Annotated[int, Query(ge=1, le=2)],
+    service: AchievementService = Depends(get_stride_achievement_service),
+    current_chapter: Annotated[int | None, Query(gt=0, le=MAX_INTEGER)] = None,
+    next_chapter: Annotated[int | None, Query(gt=0, le=MAX_INTEGER)] = None,
+) -> list[list[int]]:
+    try:
+        return service.preview_steps(journey_id, [current_chapter, next_chapter][:steps])
     except StrideError as exc:
         _raise_http_error(exc)
 

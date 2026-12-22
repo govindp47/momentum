@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 
 from momentum.app.context import AppContext
 from momentum.config import AppConfig
+from momentum.storage import database as database_module
 from momentum.storage.database import Database
 from momentum.storage.migrations import MIGRATIONS, Migration, run_migrations
 
@@ -33,17 +36,9 @@ class TestDatabase:
         try:
             with pytest.raises(RuntimeError, match="Migration v1 failed"):
                 run_migrations(connection)
-            table = connection.execute(
-                "SELECT name FROM sqlite_master WHERE name = 'should_be_rolled_back'"
-            ).fetchone()
-            version = connection.execute(
-                "SELECT version FROM schema_migrations WHERE version = 1"
-            ).fetchone()
+            assert connection.execute("SELECT name FROM sqlite_schema").fetchall() == []
         finally:
             connection.close()
-
-        assert table is None
-        assert version is None
 
     def test_connect_creates_database_and_applies_migrations(
         self,
@@ -81,235 +76,91 @@ class TestDatabase:
             assert "backend_log_events" in tables
             assert "auth_users" in tables
             assert "auth_sessions" in tables
+            assert "moment_transactions" in tables
+            assert "journey_achievements" in tables
+            assert "stride_journey_pauses" in tables
+            assert "stride_journey_compilations" in tables
+            assert "stride_progress_operations" in tables
 
-            migration_count = database.conn.execute(
-                "SELECT COUNT(*) FROM schema_migrations"
-            ).fetchone()[0]
+            applied = database.conn.execute("SELECT version FROM schema_migrations").fetchall()
 
-            assert migration_count == len(MIGRATIONS)
+            assert [row[0] for row in applied] == [19]
+            assert database.conn.execute("PRAGMA foreign_key_check").fetchall() == []
+            assert database.conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         finally:
             database.close()
 
-    def test_connect_upgrades_v1_database_to_current_schema(self, tmp_path: Path) -> None:
-        """Connecting to a v1 database should apply the telemetry migration."""
-        db_path = tmp_path / "momentum.db"
-        connection = sqlite3.connect(db_path)
-
-        try:
-            connection.execute(
-                """
-                CREATE TABLE schema_migrations (
-                    version     INTEGER PRIMARY KEY,
-                    description TEXT NOT NULL,
-                    applied_at  TEXT NOT NULL
-                )
-                """
-            )
-            for statement in MIGRATIONS[0].statements:
-                connection.execute(statement)
-            connection.execute(
-                """
-                INSERT INTO schema_migrations (version, description, applied_at)
-                VALUES (?, ?, ?)
-                """,
-                (
-                    MIGRATIONS[0].version,
-                    MIGRATIONS[0].description,
-                    "2026-10-01T00:00:00+00:00",
-                ),
-            )
-            connection.commit()
-        finally:
-            connection.close()
-
-        database = Database(db_path)
-        database.connect()
-
-        try:
-            applied_versions = [
-                row[0]
-                for row in database.conn.execute(
-                    "SELECT version FROM schema_migrations ORDER BY version"
-                )
-            ]
-            table = database.conn.execute(
-                """
-                SELECT name
-                FROM sqlite_master
-                WHERE type = 'table' AND name = 'frontend_error_events'
-                """
-            ).fetchone()
-
-            assert applied_versions == [migration.version for migration in MIGRATIONS]
-            assert table is not None
-        finally:
-            database.close()
-
-    def test_connect_upgrades_previous_schema_with_category_backfill(
-        self,
-        tmp_path: Path,
+    @pytest.mark.parametrize("version", [None, 18])
+    def test_rejects_prebaseline_schema_without_changing_it(
+        self, tmp_path: Path, version: int | None
     ) -> None:
-        """The category migration preserves tasks and entries and uses the legacy fallback."""
-        db_path = tmp_path / "momentum-v6.db"
-        connection = sqlite3.connect(db_path)
-
+        db_path = tmp_path / "prebaseline.db"
+        conn = sqlite3.connect(db_path, isolation_level=None)
         try:
-            connection.execute(
-                """
-                CREATE TABLE schema_migrations (
-                    version     INTEGER PRIMARY KEY,
-                    description TEXT NOT NULL,
-                    applied_at  TEXT NOT NULL
+            conn.execute("CREATE TABLE tasks (id INTEGER PRIMARY KEY, name TEXT)")
+            conn.execute("INSERT INTO tasks VALUES (1, 'Existing task')")
+            if version is not None:
+                conn.execute(
+                    """CREATE TABLE schema_migrations (
+                           version INTEGER PRIMARY KEY, description TEXT, applied_at TEXT
+                       )"""
                 )
-                """
-            )
-            for migration in MIGRATIONS[:6]:
-                for statement in migration.statements:
-                    connection.execute(statement)
-                connection.execute(
-                    """
-                    INSERT INTO schema_migrations (version, description, applied_at)
-                    VALUES (?, ?, ?)
-                    """,
-                    (migration.version, migration.description, "2026-10-01T00:00:00+00:00"),
+                conn.execute(
+                    "INSERT INTO schema_migrations VALUES (?, 'Previous schema', '2026-01-01')",
+                    (version,),
                 )
+            original_dump = list(conn.iterdump())
 
-            cursor = connection.execute(
-                """
-                INSERT INTO tasks (name, cutoff_message, created_at)
-                VALUES (?, ?, ?)
-                """,
-                ("Preserved task", "Keep me", "2026-10-01T00:00:00+00:00"),
-            )
-            task_id = cursor.lastrowid
-            assert task_id is not None
-            connection.execute(
-                """
-                INSERT INTO daily_entries (task_id, date, completed, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (
-                    task_id,
-                    "2026-10-01",
-                    1,
-                    "2026-10-01T00:00:00+00:00",
-                    "2026-10-01T00:00:00+00:00",
-                ),
-            )
-            connection.commit()
+            with (
+                pytest.raises(RuntimeError, match=r"unsupported .*MOMENTUM_DATA_DIR"),
+                Database(db_path),
+            ):
+                pytest.fail("Prebaseline databases must be rejected")
+
+            assert list(conn.iterdump()) == original_dump
         finally:
-            connection.close()
+            conn.close()
 
-        database = Database(db_path)
-        database.connect()
+    def test_concurrent_first_connections_share_one_baseline(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "concurrent.db"
+        ready = Barrier(2)
 
-        try:
-            task = database.conn.execute(
-                "SELECT name, cutoff_message, category FROM tasks WHERE id = ?",
-                (task_id,),
-            ).fetchone()
-            entry = database.conn.execute(
-                "SELECT completed FROM daily_entries WHERE task_id = ? AND date = ?",
-                (task_id, "2026-10-01"),
-            ).fetchone()
-            versions = [
-                row[0]
-                for row in database.conn.execute(
-                    "SELECT version FROM schema_migrations ORDER BY version"
-                )
-            ]
+        def connect() -> list[int]:
+            ready.wait(timeout=5)
+            with Database(db_path) as database:
+                assert database.conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+                return [
+                    row[0] for row in database.conn.execute("SELECT version FROM schema_migrations")
+                ]
 
-            assert tuple(task) == ("Preserved task", "Keep me", "habits_discipline")
-            assert entry["completed"] == 1
-            assert versions == [migration.version for migration in MIGRATIONS]
-        finally:
-            database.close()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(connect)
+            second = pool.submit(connect)
+            assert first.result(timeout=15) == second.result(timeout=15) == [19]
 
-    def test_connect_upgrades_archived_journeys_with_restore_fallback(
-        self,
-        tmp_path: Path,
+    def test_connect_retries_wal_configuration_on_sqlite_busy(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The archive-state migration preserves legacy journeys with a safe fallback."""
-        db_path = tmp_path / "momentum-v7.db"
-        connection = sqlite3.connect(db_path)
+        execute = database_module._LockedConnection.execute
+        wal_attempts = 0
 
-        try:
-            connection.execute(
-                """
-                CREATE TABLE schema_migrations (
-                    version     INTEGER PRIMARY KEY,
-                    description TEXT NOT NULL,
-                    applied_at  TEXT NOT NULL
-                )
-                """
-            )
-            for migration in MIGRATIONS[:7]:
-                for statement in migration.statements:
-                    connection.execute(statement)
-                connection.execute(
-                    """
-                    INSERT INTO schema_migrations (version, description, applied_at)
-                    VALUES (?, ?, ?)
-                    """,
-                    (migration.version, migration.description, "2026-10-01T00:00:00+00:00"),
-                )
+        def execute_with_contention(
+            conn: database_module._LockedConnection, sql: str, parameters: object = ()
+        ) -> sqlite3.Cursor:
+            nonlocal wal_attempts
+            if sql == "PRAGMA journal_mode = WAL":
+                wal_attempts += 1
+                if wal_attempts == 1:
+                    busy = sqlite3.OperationalError("database is locked")
+                    busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+                    raise busy
+            return execute(conn, sql, parameters)
 
-            connection.execute(
-                """
-                INSERT INTO journeys (
-                    name,
-                    tracking_method,
-                    target_value,
-                    status,
-                    start_date,
-                    created_at,
-                    updated_at
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    "Legacy archive",
-                    "count",
-                    10,
-                    "archived",
-                    "2026-01-01",
-                    "2026-01-01T00:00:00",
-                    "2026-01-01T00:00:00",
-                ),
-            )
-            connection.commit()
-        finally:
-            connection.close()
+        monkeypatch.setattr(database_module._LockedConnection, "execute", execute_with_contention)
+        with Database(tmp_path / "wal.db") as database:
+            assert database.conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
 
-        database = Database(db_path)
-        database.connect()
-
-        try:
-            journey = database.conn.execute(
-                """
-                SELECT
-                    status,
-                    archived_from_status,
-                    category,
-                    quick_add_values,
-                    chapter_mode,
-                    chapter_blueprint
-                FROM journeys
-                WHERE name = ?
-                """,
-                ("Legacy archive",),
-            ).fetchone()
-
-            assert tuple(journey) == (
-                "archived",
-                "active",
-                "creative_projects",
-                "[]",
-                "repeating",
-                "Progress",
-            )
-        finally:
-            database.close()
+        assert wal_attempts == 2
 
     def test_connect_is_idempotent(self, tmp_path: Path) -> None:
         database = Database(tmp_path / "momentum.db")
@@ -323,149 +174,6 @@ class TestDatabase:
         try:
             assert database.conn is first_connection
             assert database.in_transaction is False
-        finally:
-            database.close()
-
-    def test_connect_upgrades_previous_schema_to_auth_without_losing_data(
-        self, tmp_path: Path
-    ) -> None:
-        """Connecting at v3 should append auth tables and preserve application data."""
-        db_path = tmp_path / "momentum-v3.db"
-        connection = sqlite3.connect(db_path)
-
-        try:
-            connection.execute(
-                """
-                CREATE TABLE schema_migrations (
-                    version     INTEGER PRIMARY KEY,
-                    description TEXT NOT NULL,
-                    applied_at  TEXT NOT NULL
-                )
-                """
-            )
-            for migration in MIGRATIONS[:3]:
-                for statement in migration.statements:
-                    connection.execute(statement)
-                connection.execute(
-                    """
-                    INSERT INTO schema_migrations (version, description, applied_at)
-                    VALUES (?, ?, ?)
-                    """,
-                    (migration.version, migration.description, "2026-10-01T00:00:00+00:00"),
-                )
-            connection.execute(
-                """
-                INSERT INTO tasks (name, cutoff_message, created_at)
-                VALUES (?, ?, ?)
-                """,
-                ("Preserved task", "Keep me", "2026-10-01T00:00:00+00:00"),
-            )
-            connection.commit()
-        finally:
-            connection.close()
-
-        database = Database(db_path)
-        database.connect()
-
-        try:
-            user_table = database.conn.execute(
-                """
-                SELECT name
-                FROM sqlite_master WHERE type = 'table' AND name = 'auth_users'
-                """
-            ).fetchone()
-            session_table = database.conn.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'auth_sessions'"
-            ).fetchone()
-            preserved_task = database.conn.execute(
-                "SELECT name FROM tasks WHERE name = ?", ("Preserved task",)
-            ).fetchone()
-            owner_count = database.conn.execute("SELECT COUNT(*) FROM auth_users").fetchone()[0]
-            versions = [
-                row[0]
-                for row in database.conn.execute(
-                    "SELECT version FROM schema_migrations ORDER BY version"
-                )
-            ]
-            assert user_table is not None
-            assert session_table is not None
-            assert preserved_task[0] == "Preserved task"
-            assert owner_count == 0
-            assert versions == [migration.version for migration in MIGRATIONS]
-        finally:
-            database.close()
-
-    def test_connect_repairs_missing_auth_owner_timestamps(self, tmp_path: Path) -> None:
-        """Upgrade malformed pre-v5 owner records without breaking authentication reads."""
-        db_path = tmp_path / "momentum-v4-missing-owner-timestamps.db"
-        connection = sqlite3.connect(db_path)
-
-        try:
-            connection.execute(
-                """
-                CREATE TABLE schema_migrations (
-                    version     INTEGER PRIMARY KEY,
-                    description TEXT NOT NULL,
-                    applied_at  TEXT NOT NULL
-                )
-                """
-            )
-            # Use the real v4 schema, with only the historical nullable owner fields.
-            for migration in MIGRATIONS[:4]:
-                for statement in migration.statements:
-                    if "CREATE TABLE auth_users" not in statement:
-                        connection.execute(statement)
-            connection.execute(
-                """
-                CREATE TABLE auth_users (
-                    id            INTEGER PRIMARY KEY CHECK (id = 1),
-                    name          TEXT NOT NULL,
-                    username      TEXT NOT NULL COLLATE NOCASE UNIQUE,
-                    password_hash TEXT NOT NULL,
-                    created_at    TEXT,
-                    updated_at    TEXT
-                )
-                """
-            )
-            connection.execute(
-                """
-                INSERT INTO auth_users (id, name, username, password_hash, created_at, updated_at)
-                VALUES (1, 'Owner', 'owner', 'not-used', NULL, NULL)
-                """
-            )
-            for migration in MIGRATIONS[:4]:
-                connection.execute(
-                    """
-                    INSERT INTO schema_migrations (version, description, applied_at)
-                    VALUES (?, ?, ?)
-                    """,
-                    (migration.version, migration.description, "2026-10-01T00:00:00+00:00"),
-                )
-            connection.commit()
-        finally:
-            connection.close()
-
-        database = Database(db_path)
-        database.connect()
-
-        try:
-            row = database.conn.execute(
-                "SELECT created_at, updated_at FROM auth_users WHERE id = 1"
-            ).fetchone()
-            versions = [
-                row[0]
-                for row in database.conn.execute(
-                    "SELECT version FROM schema_migrations ORDER BY version"
-                )
-            ]
-
-            assert row is not None
-            assert row["created_at"] == row["updated_at"] == "1970-01-01T00:00:00+00:00"
-            assert versions == [migration.version for migration in MIGRATIONS]
-            with pytest.raises(
-                sqlite3.IntegrityError, match="auth_users timestamps cannot be null"
-            ):
-                database.conn.execute("UPDATE auth_users SET created_at = NULL WHERE id = 1")
         finally:
             database.close()
 

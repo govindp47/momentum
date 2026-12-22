@@ -167,7 +167,7 @@ class StatsService:
         milestone_repo: MilestoneRepository,
         progress_repo: ProgressRepository,
         *,
-        pause_history: Callable[[int], Sequence[JourneyPause]] | None = None,
+        pause_history: Callable[[int], Sequence[JourneyPause]],
         clock: Callable[[], datetime] = datetime.now,
     ) -> None:
         self._journeys = journey_repo
@@ -179,7 +179,7 @@ class StatsService:
     def _timeline(
         self, journey: Journey, as_of: date, activity: list[date] | None = None
     ) -> JourneyCalendar:
-        pauses = self._pause_history(journey.id) if self._pause_history is not None else ()
+        pauses = self._pause_history(journey.id)
         if pauses and activity is None:
             activity = self._events.activity_dates(journey.id)
         return JourneyCalendar(pauses, activity or (), as_of=as_of)
@@ -630,3 +630,7 @@ class StatsService:
             start_date=start,
             end_date=end,
         )
+
+    def get_activity_years(self, journey: Journey) -> list[int]:
+        """Return years with calendar activity using the calendar's date buckets."""
+        return self._events.activity_years(journey.id)

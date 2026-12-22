@@ -860,32 +860,15 @@ export function AppShell(props: {
   subApp?: SubApp;
   /** Navigation rendered in the centered portion of the application header. */
   pageNavigation?: ReactNode;
-  /**
-   * Actions rendered in the right side of the sub-application header.
-   * This replaces the old `headerActions` prop.
-   */
+  /** Actions rendered in the right side of the sub-application header. */
   pageActions?: ReactNode;
-  /**
-   * @deprecated Use `pageActions` and `subApp` instead.
-   * Kept for backward compatibility during migration — maps to pageActions.
-   */
-  headerTitle?: string;
-  /**
-   * @deprecated Use `pageActions` and `subApp` instead.
-   */
-  headerActions?: ReactNode;
 }) {
-  // Map legacy props: headerActions → pageActions
-  const pageActions = props.pageActions ?? props.headerActions;
-  // Derive subApp from headerTitle if not provided (best-effort backward compat)
-  const subApp = props.subApp ?? "dashboard";
-
   return (
     <ThemeProvider>
       <AppShellInner
-        subApp={subApp}
+        subApp={props.subApp ?? "dashboard"}
         pageNavigation={props.pageNavigation}
-        pageActions={pageActions}
+        pageActions={props.pageActions}
       >
         {props.children}
       </AppShellInner>

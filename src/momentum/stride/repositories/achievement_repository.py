@@ -7,7 +7,6 @@ import sqlite3
 from datetime import date, datetime
 
 from momentum.stride.domain.achievement_evaluation import (
-    AchievementLog,
     AchievementProgress,
     ThresholdCriterion,
     WeeklyActivityProgress,
@@ -37,19 +36,6 @@ def encode_progress_v1(progress: AchievementProgress) -> str:
             "target": weekly.target,
         }
     return json.dumps(payload)
-
-
-def list_achievement_logs_v1(conn: sqlite3.Connection, journey_id: int) -> list[AchievementLog]:
-    """Read the same evidence for migration replay and live progress updates."""
-    rows = conn.execute(
-        """SELECT id, occurred_at, value FROM progress_events
-           WHERE journey_id = ? AND event_type = 'progress'""",
-        (journey_id,),
-    ).fetchall()
-    return [
-        AchievementLog(event_id, datetime.fromisoformat(stamp), value or 0.0)
-        for event_id, stamp, value in rows
-    ]
 
 
 def _row_to_definition(row: sqlite3.Row) -> AchievementDefinition:
@@ -90,11 +76,6 @@ def _row_to_definition(row: sqlite3.Row) -> AchievementDefinition:
             if weekly is not None
             else None,
         ),
-        historical_completed_at=(
-            datetime.fromisoformat(row["historical_completed_at"])
-            if row["historical_completed_at"]
-            else None
-        ),
         moment_transaction_id=row["moment_transaction_id"],
     )
 
@@ -104,6 +85,22 @@ class AchievementRepository:
 
     def __init__(self, conn: sqlite3.Connection) -> None:
         self._conn = conn
+
+    def list_completed(self) -> list[AchievementDefinition]:
+        return [
+            _row_to_definition(row)
+            for row in self._conn.execute(
+                "SELECT * FROM journey_achievements WHERE completed_at IS NOT NULL ORDER BY id"
+            )
+        ]
+
+    def list_all(self) -> list[AchievementDefinition]:
+        return [
+            _row_to_definition(row)
+            for row in self._conn.execute(
+                "SELECT * FROM journey_achievements ORDER BY journey_id, position, id"
+            )
+        ]
 
     def create(
         self,
@@ -173,7 +170,7 @@ class AchievementRepository:
         return [_row_to_definition(row) for row in rows]
 
     def save_progress(self, results: list[tuple[int, AchievementProgress]]) -> None:
-        """Update live evidence while retaining historical eligibility and posting linkage."""
+        """Update completion evidence while retaining the posting linkage."""
         self._conn.executemany(
             """UPDATE journey_achievements SET progress = :progress, completed_at = :completed_at,
                       completion_event_id = :event_id

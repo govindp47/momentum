@@ -38,7 +38,7 @@ class ExportService:
         journey_repo: JourneyRepository,
         milestone_repo: MilestoneRepository,
         progress_repo: ProgressRepository,
-        achievement_repo: AchievementRepository | None = None,
+        achievement_repo: AchievementRepository,
     ) -> None:
         self._journeys = journey_repo
         self._milestones = milestone_repo
@@ -66,11 +66,7 @@ class ExportService:
         records = []
         version = 2
         for item in journeys:
-            definitions = (
-                self._achievements.list_for_journey(item.id)
-                if self._achievements is not None
-                else []
-            )
+            definitions = self._achievements.list_for_journey(item.id)
             if any(
                 isinstance(definition.criterion, CatalogCriterion) for definition in definitions
             ):

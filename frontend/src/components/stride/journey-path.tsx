@@ -27,6 +27,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   useAchievementDetails,
+  useAchievementPreview,
   useJourneyFullHistory,
   useJourneyMilestones,
   useJourneyStats,
@@ -37,11 +38,7 @@ import type {
   JourneyResponse,
   MilestoneResponse,
 } from "@/types/stride";
-import {
-  buildJourneyPath,
-  projectStepAchievements,
-  type JourneyStep,
-} from "./journey-path-model";
+import { buildJourneyPath, type JourneyStep } from "./journey-path-model";
 
 export function JourneyPath({
   sectionRef,
@@ -65,25 +62,32 @@ export function JourneyPath({
     journey.chapter_mode === "individual" || journey.is_milestone_based;
   const milestones = useJourneyMilestones(hasChapters ? journey.id : undefined);
   const rewards = useAchievementDetails(journey.id);
-  const model = useMemo(() => {
+  const path = useMemo(() => {
     if (!history.data || !stats.data || (hasChapters && !milestones.data))
       return undefined;
+    return buildJourneyPath(
+      journey,
+      stats.data.progress,
+      milestones.data ?? [],
+      history.data,
+    );
+  }, [hasChapters, history.data, journey, milestones.data, stats.data]);
+  const steps = path?.current
+    ? path.upcoming
+      ? [path.current.milestoneId, path.upcoming.milestoneId]
+      : [path.current.milestoneId]
+    : [];
+  const preview = useAchievementPreview(journey.id, steps);
+  const model = useMemo(() => {
+    if (!path) return undefined;
     const chapters = milestones.data ?? [];
     const achievements = rewards.data?.achievements ?? [];
-    const path = buildJourneyPath(
-      journey,
-      stats.data.progress,
-      chapters,
-      history.data,
+    const byId = new Map(
+      achievements.map((achievement) => [achievement.id, achievement]),
     );
-    const projected = projectStepAchievements(
-      journey,
-      stats.data.progress,
-      history.data,
-      achievements,
-      path.current,
-      path.upcoming,
-    );
+    const projectedFor = (index: number) =>
+      (preview.data?.[index] ?? []).flatMap((id) => byId.get(id) ?? []);
+    const projected = { current: projectedFor(0), upcoming: projectedFor(1) };
     const previousEvent = path.previous?.event;
     const earnedByEvent = new Map<number, AchievementDetailResponse[]>();
     for (const achievement of achievements) {
@@ -100,14 +104,7 @@ export function JourneyPath({
       earnedByEvent,
       projected,
     };
-  }, [
-    hasChapters,
-    history.data,
-    journey,
-    milestones.data,
-    rewards.data,
-    stats.data,
-  ]);
+  }, [path, milestones.data, rewards.data, preview.data]);
 
   // Keep the previous positions until the logging dialog closes so the move is visible.
   const [lastVisibleModel, setLastVisibleModel] = useState(model);

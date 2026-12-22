@@ -1,6 +1,5 @@
 import { format, parseISO } from "date-fns";
 import { Footprints } from "lucide-react";
-import { useState } from "react";
 import type { ActivityEntry } from "@/components/stride/stride-activity-model";
 import { AchievementTallyCard } from "@/components/ui/achievement-card";
 import { AppIcon } from "@/components/ui/app-icon";
@@ -14,20 +13,20 @@ const pageSize = 40;
 export function StrideActivityTrail({
   days,
   count,
+  hasMore,
+  loadingMore,
+  onLoadMore,
 }: {
   days: [string, ActivityEntry[]][];
   count: number;
+  hasMore: boolean;
+  loadingMore: boolean;
+  onLoadMore: () => void;
 }) {
-  const [limit, setLimit] = useState(pageSize);
-  let remaining = limit;
-
   return (
     <>
       <div className="space-y-4">
         {days.map(([day, activities]) => {
-          if (remaining <= 0) return null;
-          const visible = activities.slice(0, remaining);
-          remaining -= visible.length;
           const date = parseISO(day);
           return (
             <section key={day} aria-labelledby={`activity-${day}`}>
@@ -52,7 +51,7 @@ export function StrideActivityTrail({
                 </time>
               </h3>
               <ul className="space-y-2.5">
-                {visible.map((activity) => (
+                {activities.map((activity) => (
                   <ActivityRow key={activity.id} activity={activity} />
                 ))}
               </ul>
@@ -63,15 +62,15 @@ export function StrideActivityTrail({
       {count > pageSize && (
         <div className="mt-4 flex items-center justify-end">
           <Button
-            aria-disabled={limit >= count}
+            aria-disabled={!hasMore || loadingMore}
             variant="outline"
             size="sm"
             className="rounded-2xl aria-disabled:pointer-events-none aria-disabled:opacity-50"
             onClick={() => {
-              if (limit < count) setLimit(limit + pageSize);
+              if (hasMore && !loadingMore) onLoadMore();
             }}
           >
-            {limit < count ? "Show more" : "All activities shown"}
+            {hasMore ? "Show more" : "All activities shown"}
           </Button>
         </div>
       )}

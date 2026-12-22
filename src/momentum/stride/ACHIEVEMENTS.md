@@ -23,7 +23,7 @@ Editing a target recalculates typed percentage and remaining-value goals. Quanti
 
 New journeys are planned until explicitly started. Starting records the action timestamp and sets the journey's start date. Pausing opens a timestamped interval. Resuming closes it and recompiles with the updated calendar. Relative-date achievement rules, streaks and pace skip inactive days. A pause day with recorded activity still counts, and the resume day is available for activity. The anniversary criterion uses its exact calendar date. Archiving an Active journey opens a pause. Restoring an unfinished journey leaves it Paused, and restoring a completed journey leaves it Completed. Archive and restore keep the completion evidence and rewards.
 
-Journey totals use decimal addition before converting to the API's numeric representation. The compiler saves the running total and last event as a checkpoint in the source transaction. Chronological appends advance that checkpoint. Backdates, edits, deletes and target or chapter changes replay the full history in event order. Existing journeys receive their first checkpoint and reconcile earlier rewards on their next compilation. Legacy accomplishments that predate Moments stay unpaid.
+Journey totals use decimal addition before converting to the API's numeric representation. The compiler saves the running total and last event as a checkpoint in the source transaction. Chronological appends advance that checkpoint. Backdates, edits, deletes and target or chapter changes replay the full history in event order.
 
 ## HTTP handoff
 
@@ -31,8 +31,11 @@ All routes below use the authenticated owner session under `/api/v1`.
 
 - `GET /moments/balance` returns the signed balance.
 - `GET /moments/history?limit=50&before_id=123` returns `items` newest posting ID first. Follow `next_before_id` until null. The cursor is exclusive and the limit is 1–200.
-- `GET /stride/journeys/{id}/achievements` returns the current journey boost in basis points, the achievement reward at that boost, progress and effective target, and configured achievements in position order. Each achievement includes its criterion, progress and target, completion evidence, historical completion and `moments_earned`. The value is zero without a live award. The Moments history endpoint carries the posting policy.
+- `GET /stride/journeys/{id}/achievements` returns the current journey boost in basis points, the achievement reward at that boost, progress and effective target, and configured achievements in position order. Each achievement includes its criterion, progress and target, completion evidence and `moments_earned`. The value is zero without a live award. The Moments history endpoint carries the posting policy.
 - `GET /stride/achievements` retains the existing badge response and fallback/global behavior. New catalog definitions use the existing nullable legacy condition and threshold fields.
+- `GET /stride/achievements/collection` returns configured and built-in trophies with their reward details and recorded unlock dates when available.
+- `POST /stride/journeys/review-achievements` validates a draft with the creation rules. `GET /stride/journeys/{id}/achievement-preview` evaluates proposed path steps with the saved criteria. Both are read-only.
+- Stride activity pages, calendar years, and rewind previews have dedicated read endpoints. Rewind confirmation rechecks the previewed checkpoint IDs inside the write transaction.
 - `POST /stride/journeys/{id}/achievements/refresh` evaluates the local calendar as of the action and returns 204. Progress mutations, completion/reopening, and target changes also evaluate applicable rules. Advancing the clock alone leaves the last projection in place until a trigger. GET requests only read it. Existing weekly rhythm definitions acquire their weekly activity snapshot on the next evaluation.
 - Stride JSON exports from the API and CLI use format version 3 when they contain a typed catalog criterion. Exports with only legacy criteria keep format version 2 and their existing fields.
 
@@ -46,8 +49,8 @@ Production paths below are relative to `src/momentum/`.
 |---|---|
 | Catalog types, validation and replay | `stride/domain/journey_compiler.py`, `stride/domain/catalog_criteria.py`, `stride/domain/catalog_evaluation.py`, `stride/domain/achievement_evaluation.py`, `stride/domain/models.py`, `stride/domain/rules.py` |
 | Creation, lifecycle evidence, corrections, and reads | `stride/services/journey_service.py`, `stride/services/progress_service.py`, `stride/services/reward_service.py`, `stride/services/achievement_service.py`, `stride/services/export_service.py` |
-| Storage and composition | `storage/migrations.py`, `storage/stride_rewards_v14.py`, `stride/repositories/journey_repository.py`, `stride/repositories/achievement_repository.py`, `app/context.py` |
+| Storage and composition | `storage/migrations.py`, `stride/repositories/journey_repository.py`, `stride/repositories/achievement_repository.py`, `app/context.py` |
 | Moments lookup, history and current boost | `moments/domain/stride_policy.py`, `moments/repositories/moments_repository.py`, `moments/services/moments_service.py` |
 | HTTP contracts and authentication wiring | `api/router.py`, `api/dependencies.py`, `stride/api/router.py`, `stride/api/schemas.py`, `moments/api/__init__.py`, `moments/api/router.py`, `moments/api/schemas.py` |
 
-Executable examples are in `tests/stride/domain/test_catalog_evaluation.py`. Validation, HTTP and upgrade coverage are in `tests/stride/domain/test_catalog_criteria.py`, `tests/api/test_achievement_catalog.py` and `tests/integration/test_stride_achievement_upgrade.py`, respectively.
+Executable examples are in `tests/stride/domain/test_catalog_evaluation.py`. Validation, HTTP and reward reconciliation coverage are in `tests/stride/domain/test_catalog_criteria.py`, `tests/api/test_achievement_catalog.py` and `tests/integration/test_stride_rewards.py`, respectively.

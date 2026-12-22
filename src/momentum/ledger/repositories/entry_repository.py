@@ -329,6 +329,15 @@ class EntryRepository:
             for row in rows
         }
 
+    def registration_dates(self, reference_date: date) -> list[date]:
+        return [
+            date.fromisoformat(row["date"])
+            for row in self._connection.execute(
+                "SELECT DISTINCT date FROM daily_entries WHERE date <= ? ORDER BY date",
+                (reference_date.isoformat(),),
+            )
+        ]
+
     def get_insights_available_years(self, task_ids: Sequence[int]) -> tuple[int, ...]:
         """Return entry years for selected commitments, newest first."""
         if not task_ids:

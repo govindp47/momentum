@@ -11,10 +11,7 @@ import { AppShell } from "@/components/app-shell";
 import { StridePageIntro } from "@/components/stride/stride-page-intro";
 import { APPLICATION_IDENTITIES } from "@/components/application-identity";
 import { ActivityGrid } from "@/components/stride/journey-activity-calendar";
-import {
-  buildActivity,
-  type ActivityEntry,
-} from "@/components/stride/stride-activity-model";
+import { groupActivity } from "@/components/stride/stride-activity-model";
 import {
   ActivityRewards,
   StrideActivityTrail,
@@ -32,10 +29,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useStrideMomentPostings } from "@/hooks/queries/use-moments";
 import {
   formatLocalDate,
-  useActivityAchievementDetails,
+  useStrideActivityCalendar,
   useStrideActivityHistory,
 } from "@/hooks/queries/use-stride";
 import { cn } from "@/lib/utils";
@@ -71,39 +67,18 @@ function StrideActivityPage() {
           ),
           end,
         };
-  const history = useStrideActivityHistory();
-  const moments = useStrideMomentPostings();
-  const details = useActivityAchievementDetails(
-    history.data?.journeys.map(({ journey }) => journey.id) ?? [],
-  );
-  const pending = history.isPending || details.pending || moments.isPending;
-  const rewardErrors = [
-    ...details.errors,
-    ...(!moments.data && moments.isError ? [moments] : []),
-  ];
-  const data = useMemo(
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const history = useStrideActivityHistory(bounds.start, bounds.end, timezone);
+  const first = history.data?.pages[0];
+  const days = useMemo(
     () =>
-      history.data && !pending
-        ? buildActivity(history.data, details.data, moments.data ?? [])
-        : undefined,
-    [history.data, details.data, moments.data, pending],
+      history.data &&
+      Array.from(
+        groupActivity(history.data.pages.flatMap((page) => page.entries)),
+      ),
+    [history.data],
   );
-  const days =
-    data &&
-    Array.from(data).filter(
-      ([day]) => day >= bounds.start && day <= bounds.end,
-    );
-  const totals = days?.reduce(
-    (total, [, activities]) => {
-      total.count += activities.length;
-      for (const activity of activities) {
-        total.achievements += activity.achievements;
-        total.moments += activity.moments;
-      }
-      return total;
-    },
-    { count: 0, achievements: 0, moments: 0 },
-  );
+  const pending = history.isPending;
   const historyFailed = !history.data && history.isError;
 
   return (
@@ -122,23 +97,9 @@ function StrideActivityPage() {
             disabled={history.isFetching}
             onRetry={() => void history.refetch()}
           />
-        ) : rewardErrors.length > 0 && !pending ? (
-          <ActivityRetry
-            message="Some achievements and Moments are unavailable."
-            disabled={rewardErrors.every((query) => query.isFetching)}
-            onRetry={() => {
-              for (const query of rewardErrors) {
-                if (!query.isFetching) void query.refetch();
-              }
-            }}
-          />
         ) : null}
 
-        <YearInMotion
-          days={data}
-          today={end}
-          loading={!historyFailed && pending}
-        />
+        <YearInMotion today={end} timezone={timezone} />
 
         <section
           aria-labelledby="trail-log"
@@ -157,20 +118,18 @@ function StrideActivityPage() {
               Trail log
             </ActivityHeading>
             <div className="ml-auto flex max-w-full flex-wrap items-center justify-between gap-x-2.5 gap-y-2 max-sm:w-full sm:justify-end">
-              {totals && (
+              {first && (
                 <div
                   aria-live="polite"
                   className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5"
                 >
                   <span className="text-xs font-semibold whitespace-nowrap text-muted-foreground tabular-nums">
-                    {totals.count.toLocaleString()}{" "}
-                    {totals.count === 1 ? "activity" : "activities"}
+                    {first.count.toLocaleString()}{" "}
+                    {first.count === 1 ? "activity" : "activities"}
                   </span>
                   <ActivityRewards
-                    achievements={
-                      details.errors.length ? null : totals.achievements
-                    }
-                    moments={rewardErrors.length ? null : totals.moments}
+                    achievements={first.achievements}
+                    moments={first.moments}
                     showEmpty
                   />
                 </div>
@@ -187,13 +146,16 @@ function StrideActivityPage() {
             </div>
           </div>
 
-          {days && totals ? (
+          {days && first ? (
             <div className="mt-4 border-t border-violet-500/20 pt-3">
-              {totals.count > 0 ? (
+              {first.count > 0 ? (
                 <StrideActivityTrail
                   key={`${bounds.start}/${bounds.end}`}
                   days={days}
-                  count={totals.count}
+                  count={first.count}
+                  hasMore={history.hasNextPage}
+                  loadingMore={history.isFetchingNextPage}
+                  onLoadMore={() => void history.fetchNextPage()}
                 />
               ) : (
                 <p className="px-1 text-xs text-muted-foreground">
@@ -219,25 +181,26 @@ function StrideActivityPage() {
 }
 
 function YearInMotion({
-  days,
   today,
-  loading,
+  timezone,
 }: {
-  days: Map<string, ActivityEntry[]> | undefined;
   today: string;
-  loading: boolean;
+  timezone: string;
 }) {
   const [selectedYear, setYear] = useState<number>();
-  const years = Array.from(
-    new Set(Array.from(days?.keys() ?? [], (date) => Number(date.slice(0, 4)))),
+  const referenceYear = Number(today.slice(0, 4));
+  const calendar = useStrideActivityCalendar(
+    timezone,
+    referenceYear,
+    selectedYear,
   );
-  const year =
-    selectedYear !== undefined && years.includes(selectedYear)
-      ? selectedYear
-      : (years[0] ?? Number(today.slice(0, 4)));
-  const selectedDays = Array.from(days ?? []).filter(
-    ([date]) => Number(date.slice(0, 4)) === year,
+  const years = calendar.data?.years ?? [];
+  const year = calendar.data?.year ?? selectedYear ?? referenceYear;
+  const days = useMemo(
+    () => calendar.data && groupActivity(calendar.data.entries),
+    [calendar.data],
   );
+  const selectedDays = Array.from(days ?? []);
 
   return (
     <section
@@ -332,13 +295,19 @@ function YearInMotion({
             </ul>
           )}
         />
-      ) : loading ? (
+      ) : calendar.isPending ? (
         <Skeleton
           role="status"
           aria-label="Loading yearly activity"
           className="mt-4 h-36 rounded-2xl sm:h-40"
         />
-      ) : null}
+      ) : (
+        <ActivityRetry
+          message="Could not load yearly activity."
+          disabled={calendar.isFetching}
+          onRetry={() => void calendar.refetch()}
+        />
+      )}
     </section>
   );
 }

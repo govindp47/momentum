@@ -48,6 +48,7 @@ from momentum.stride.repositories.progress_repository import (
     ProgressRepository as StrideProgressRepository,
 )
 from momentum.stride.services.achievement_service import AchievementService
+from momentum.stride.services.activity_service import ActivityService
 from momentum.stride.services.export_service import ExportService
 from momentum.stride.services.journey_service import JourneyService
 from momentum.stride.services.milestone_service import MilestoneService
@@ -181,12 +182,21 @@ class AppContext:
             stride_achievement_repository,
             self.database.transaction,
             self.moments_service,
+            compilation,
         )
         self.stride_export_service = ExportService(
             stride_journey_repository,
             stride_milestone_repository,
             stride_progress_repository,
             stride_achievement_repository,
+        )
+        self.stride_activity_service = ActivityService(
+            stride_journey_repository,
+            stride_progress_repository,
+            stride_milestone_repository,
+            stride_achievement_repository,
+            self.moments_service,
+            self.database.transaction,
         )
 
         # Cross-domain application service.

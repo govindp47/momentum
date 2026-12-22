@@ -1,6 +1,5 @@
 import { formatValue } from "@/components/stride/journey-card";
 import type {
-  AchievementDetailResponse,
   JourneyResponse,
   MilestoneResponse,
   ProgressEventResponse,
@@ -114,7 +113,7 @@ export function buildJourneyPath(
   }
 
   const unit = journey.is_duration_based ? "h" : journey.unit;
-  const current = {
+  const current: JourneyStep = {
     key: `entry-${nextIndex}`,
     title: journey.is_duration_based ? "Make time" : "Build momentum",
     detail:
@@ -122,7 +121,7 @@ export function buildJourneyPath(
         ? `${formatValue(progress.remaining)}${unit ? ` ${unit}` : ""} to the finish`
         : "Goal reached",
   };
-  const upcoming = {
+  const upcoming: JourneyStep = {
     key: `entry-${nextIndex + 1}`,
     title: journey.is_duration_based ? "Another session" : "The next push",
   };
@@ -134,106 +133,4 @@ export function buildJourneyPath(
       detail: `${formatValue(progress.target_value)}${unit ? ` ${unit}` : ""}`,
     });
   return { previous, current, upcoming, steps };
-}
-
-export function projectStepAchievements(
-  journey: JourneyResponse,
-  progress: ProgressSummaryResponse,
-  events: ProgressEventResponse[],
-  achievements: AchievementDetailResponse[],
-  current: JourneyStep | undefined,
-  upcoming: JourneyStep | undefined,
-) {
-  const projections = {
-    current: [] as AchievementDetailResponse[],
-    upcoming: [] as AchievementDetailResponse[],
-  };
-  const amount = journey.is_duration_based
-    ? 1 / 3600
-    : (journey.quick_add_values[0] ?? 1);
-  const chapterOrder = events.map((event) => event.milestone_id);
-  const projectedChapterOrder = [...chapterOrder, current?.milestoneId];
-  for (const achievement of achievements) {
-    if (achievement.completed_at) continue;
-    if (
-      current &&
-      couldUnlock(
-        achievement,
-        current,
-        amount,
-        progress.current_value,
-        events.length,
-        chapterOrder,
-      )
-    ) {
-      projections.current.push(achievement);
-    } else if (
-      upcoming &&
-      couldUnlock(
-        achievement,
-        upcoming,
-        amount,
-        progress.current_value + amount,
-        events.length + 1,
-        projectedChapterOrder,
-      )
-    ) {
-      projections.upcoming.push(achievement);
-    } else if (
-      current &&
-      (journey.is_quantity_based || journey.is_duration_based)
-    ) {
-      const { criterion, progress: criterionProgress } = achievement;
-      const kind =
-        criterion.version === 1 ? criterion.kind : criterion.criteria.kind;
-      if (
-        ((kind === "progress" || kind === "total_progress") &&
-          criterionProgress.target > progress.current_value) ||
-        kind === "single_log"
-      ) {
-        projections.current.push(achievement);
-      }
-    }
-  }
-  return projections;
-}
-
-function couldUnlock(
-  achievement: AchievementDetailResponse,
-  step: JourneyStep,
-  amount: number,
-  before: number,
-  logCount: number,
-  chapterOrder: (number | null | undefined)[],
-) {
-  const { criterion, progress } = achievement;
-  const reachesTarget =
-    before < progress.target && before + amount >= progress.target;
-  if (criterion.version === 1) {
-    if (criterion.kind === "total_progress") return reachesTarget;
-    return criterion.kind === "single_log" && amount >= progress.target;
-  }
-
-  switch (criterion.criteria.kind) {
-    case "progress":
-      return reachesTarget;
-    case "single_log":
-      return amount >= progress.target;
-    case "log_count":
-      return logCount + 1 === progress.target;
-    case "chapter":
-      return criterion.chapter_ids[0] === step.milestoneId;
-    case "chapter_sequence": {
-      const finalChapter = criterion.chapter_ids.at(-1);
-      if (finalChapter === undefined || finalChapter !== step.milestoneId)
-        return false;
-      let matched = 0;
-      for (const id of chapterOrder) {
-        if (criterion.chapter_ids[matched] === id) matched++;
-      }
-      return matched === criterion.chapter_ids.length - 1;
-    }
-    default:
-      return false;
-  }
 }

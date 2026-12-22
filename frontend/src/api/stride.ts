@@ -20,6 +20,7 @@ import { apiClient } from "./client";
 import type {
   AchievementResponse,
   CalendarResponse,
+  CollectionTrophyResponse,
   DateRangePreset,
   ExportJsonResponse,
   JourneyAnalyticsResponse,
@@ -36,22 +37,76 @@ import type {
   ProgressEventResponse,
   ProgressUpdateRequest,
   RewindProgressRequest,
-  StrideDashboardResponse,
+  TrailCalendarResponse,
+  TrailPageResponse,
 } from "@/types/stride";
 
 const BASE = "/v1/stride";
 
 export const strideApi = {
-  // ---------------------------------------------------------------------------
-  // Dashboard
-  // ---------------------------------------------------------------------------
+  getAchievementCollection() {
+    return apiClient.get<CollectionTrophyResponse[]>(
+      `${BASE}/achievements/collection`,
+    );
+  },
 
-  /**
-   * GET /stride/dashboard
-   * Returns active journeys with progress summaries, streaks, and today's activity.
-   */
-  getDashboard(): Promise<StrideDashboardResponse> {
-    return apiClient.get<StrideDashboardResponse>(`${BASE}/dashboard`);
+  reviewJourneyAchievements(payload: JourneyCreateRequest) {
+    return apiClient.post<void>(
+      `${BASE}/journeys/review-achievements`,
+      payload,
+    );
+  },
+
+  getAchievementPreview(journeyId: number, steps: (number | undefined)[]) {
+    const params = new URLSearchParams({ steps: String(steps.length) });
+    if (steps[0] !== undefined) params.set("current_chapter", String(steps[0]));
+    if (steps[1] !== undefined) params.set("next_chapter", String(steps[1]));
+    return apiClient.get<number[][]>(
+      `${BASE}/journeys/${journeyId}/achievement-preview?${params}`,
+    );
+  },
+
+  getActivity(start: string, end: string, timezone: string, offset: number) {
+    const params = new URLSearchParams({
+      start_date: start,
+      end_date: end,
+      timezone,
+      offset: String(offset),
+    });
+    return apiClient.get<TrailPageResponse>(`${BASE}/activity?${params}`);
+  },
+
+  getActivityCalendar(timezone: string, referenceYear: number, year?: number) {
+    const params = new URLSearchParams({
+      timezone,
+      reference_year: String(referenceYear),
+    });
+    if (year !== undefined) params.set("year", String(year));
+    return apiClient.get<TrailCalendarResponse>(
+      `${BASE}/activity/calendar?${params}`,
+    );
+  },
+
+  getActivityYears(journeyId: number) {
+    return apiClient.get<number[]>(
+      `${BASE}/journeys/${journeyId}/activity-years`,
+    );
+  },
+
+  getCheckpoints(journeyId: number) {
+    return apiClient.get<ProgressEventResponse[]>(
+      `${BASE}/journeys/${journeyId}/checkpoints`,
+    );
+  },
+
+  previewRewind(journeyId: number, eventId: number) {
+    return apiClient.get<number[]>(
+      `${BASE}/journeys/${journeyId}/progress/${eventId}/rewind`,
+    );
+  },
+
+  getJourneyMoments(journeyId: number) {
+    return apiClient.get<number>(`${BASE}/journeys/${journeyId}/moments-total`);
   },
 
   // ---------------------------------------------------------------------------

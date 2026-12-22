@@ -103,6 +103,9 @@ class MomentsService:
     def balance(self) -> int:
         return self._repository.balance()
 
+    def total_for_source(self, context: str, key_prefix: str) -> int:
+        return self._repository.total_for_source(context, key_prefix)
+
     def history(self, *, limit: int = 50, before_id: int | None = None) -> list[MomentPosting]:
         """Page newest first. Use the last returned ID as the next exclusive cursor."""
         return self.history_page(limit=limit, before_id=before_id)[0]

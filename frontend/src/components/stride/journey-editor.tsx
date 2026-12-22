@@ -33,6 +33,7 @@ import {
   useDeleteProgressEvent,
   useEditJourneyCheckpoint,
   useJourneyFullHistory,
+  usePreviewJourneyRewind,
   useRewindJourneyProgress,
   useUpdateJourney,
 } from "@/hooks/queries/use-stride";
@@ -61,14 +62,6 @@ const tabClass =
   "h-10 rounded-xl border border-transparent px-2 text-xs font-semibold text-muted-foreground transition-colors hover:bg-(--journey-accent)/5 hover:text-foreground data-[state=active]:border-(--journey-accent)/30 data-[state=active]:bg-(--journey-accent)/12 data-[state=active]:text-foreground data-[state=active]:shadow-sm";
 const fieldClass = "rounded-2xl bg-background/40";
 const offsetSuffix = /(?:Z|[+-]\d\d:\d\d)$/i;
-
-function checkpointTime(occurredAt: string) {
-  // Match the rewind order for offset-bearing and legacy naive timestamps.
-  return Date.parse(
-    offsetSuffix.test(occurredAt) ? occurredAt : `${occurredAt}Z`,
-  );
-}
-
 function checkpointDate(event: ProgressEventResponse) {
   return new Date(event.occurred_at).toLocaleString(undefined, {
     dateStyle: "medium",
@@ -97,6 +90,7 @@ export function JourneyEditor({
   const addChapter = useCreateMilestone();
   const deleteCheckpoint = useDeleteProgressEvent();
   const rewind = useRewindJourneyProgress();
+  const previewRewind = usePreviewJourneyRewind();
   const [tab, setTab] = useState(
     initialCheckpoint === undefined ? "plan" : "checkpoints",
   );
@@ -108,18 +102,34 @@ export function JourneyEditor({
   const restoreReviewFocus = useRef<HTMLElement | null>(null);
   const accent = journeyCategoryMetadata[journey.category].accentClass;
   const checkpoints = useMemo(
-    () =>
-      history.data &&
-      [...history.data].sort(
-        (a, b) =>
-          checkpointTime(b.occurred_at) - checkpointTime(a.occurred_at) ||
-          b.id - a.id,
-      ),
+    () => history.data?.slice().reverse(),
     [history.data],
   );
-  const selectedIndex =
-    checkpoints?.findIndex((entry) => entry.id === selectedId) ?? -1;
-  const selected = checkpoints?.[selectedIndex];
+  const selected = checkpoints?.find((entry) => entry.id === selectedId);
+
+  async function reviewRewind(event: ProgressEventResponse) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setSaving(true);
+    setError("");
+    try {
+      const eventIds = await previewRewind.mutateAsync({
+        journeyId: journey.id,
+        eventId: event.id,
+      });
+      requestReview({ kind: "rewind", event, eventIds });
+    } catch (failure) {
+      setError(
+        failure instanceof Error
+          ? failure.message
+          : "The rewind preview couldn’t be loaded.",
+      );
+      void history.refetch();
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
+  }
 
   function requestReview(change: Change) {
     setError("");
@@ -398,15 +408,7 @@ export function JourneyEditor({
                       onRemove={() =>
                         requestReview({ kind: "delete", event: selected })
                       }
-                      onRewind={() =>
-                        requestReview({
-                          kind: "rewind",
-                          event: selected,
-                          eventIds: checkpoints
-                            .slice(0, selectedIndex + 1)
-                            .map(({ id }) => id),
-                        })
-                      }
+                      onRewind={() => void reviewRewind(selected)}
                     />
                   ) : (
                     <p className="rounded-2xl border border-dashed border-(--journey-accent)/25 p-4 text-xs text-muted-foreground">

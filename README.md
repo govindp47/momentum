@@ -361,9 +361,15 @@ Momentum stores personal tracking data locally in SQLite.
 The application uses a single local database containing separate data for the LifeLedger and Stride domains.
 
 ```text
-.personal-tracker/
+~/.momentum/
 └── tracker.db
 ```
+
+The pre-release database baseline starts with an empty database. To use a fresh
+database while keeping an earlier development database, set `MOMENTUM_DATA_DIR`
+to a new directory for both the server and CLI. For example, run
+`export MOMENTUM_DATA_DIR=~/momentum-dev-baseline` in your shell, then start Momentum.
+The new database will be created at `~/momentum-dev-baseline/.momentum/tracker.db`.
 
 Your personal data remains on your machine.
 

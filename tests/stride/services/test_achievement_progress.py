@@ -56,7 +56,6 @@ def test_backdated_edits_and_deletion_replace_evidence_atomically(context: AppCo
     context.connection.execute("DROP TRIGGER fail_projection")
     log.delete_event(second.id)
     assert repo.get_by_id(definition.id).progress == AchievementProgress(6)
-    assert repo.get_by_id(definition.id).historical_completed_at is None
     assert [entry.amount for entry in context.moments_service.history()] == [-100, 100]
     assert repo.get_by_id(definition.id).moment_transaction_id is None
 

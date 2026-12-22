@@ -58,20 +58,21 @@ import {
   formatLocalDate,
   todayLocalDate,
   useLedgerAllTasks,
-  useLedgerHistory,
+  useLedgerBalanceAnalysis,
+  useLedgerRegistrationMomentum,
   useLedgerInsightsSummary,
   useLedgerInsightsTrend,
 } from "@/hooks/queries/use-ledger";
 import {
-  analyzeThirtyDayBalance,
+  presentBalance,
   type BalanceAnalysisHighlight as BalanceHighlight,
   type BalanceAnalysisTone as BalanceTone,
 } from "@/lib/balance-analysis";
 import { getCommitmentCategoryMetadata } from "@/lib/commitment-categories";
-import { analyzeCumulativeBalanceTrend } from "@/lib/cumulative-balance-analysis";
 import { STONES, type StoneId } from "@/lib/stones";
 import type {
-  HistoryEntryResponse,
+  BalanceAnalysisResponse,
+  RegistrationMomentumResponse,
   InsightsSummaryResponse,
   InsightsTrendMode,
   InsightsTrendPointResponse,
@@ -128,19 +129,6 @@ interface TrendHighlightAnalysis {
   level: string;
   highlights: BalanceHighlight[];
   unavailableReason: string | null;
-}
-
-interface RegistrationMonth {
-  key: string;
-  label: string;
-  accessibleLabel: string;
-  recordedDays: number;
-}
-
-interface RegistrationMomentumAnalysis {
-  currentStreak: number;
-  longestStreak: number;
-  months: RegistrationMonth[];
 }
 
 const MAX_CUSTOM_RANGE_DAYS = 3_660;
@@ -251,11 +239,12 @@ function InsightsPage() {
     },
     summaryQueryEnabled,
   );
-  const currentBalanceHistoryQuery = useLedgerHistory({
-    from: currentBalanceStartDate,
-    to: presetEndDate,
+  const currentBalanceQuery = useLedgerBalanceAnalysis({
+    commitmentIds: selectedIds,
+    startDate: currentBalanceStartDate,
+    endDate: presetEndDate,
   });
-  const registrationHistoryQuery = useLedgerHistory({ to: presetEndDate });
+  const registrationQuery = useLedgerRegistrationMomentum(presetEndDate);
   const trendQuery = useLedgerInsightsTrend(
     {
       commitmentIds: selectedIds,
@@ -288,15 +277,13 @@ function InsightsPage() {
             description="See how your recorded effort is shared across the commitments you care about. The goal is a balanced rhythm, not perfect daily completion."
             action={
               <RegistrationMomentum
-                history={registrationHistoryQuery.data ?? []}
+                data={registrationQuery.data}
                 referenceDate={presetEndDate}
-                isLoading={registrationHistoryQuery.isLoading}
+                isLoading={registrationQuery.isLoading}
                 error={
-                  registrationHistoryQuery.isError
-                    ? registrationHistoryQuery.error
-                    : null
+                  registrationQuery.isError ? registrationQuery.error : null
                 }
-                onRetry={() => void registrationHistoryQuery.refetch()}
+                onRetry={() => void registrationQuery.refetch()}
               />
             }
           />
@@ -305,16 +292,15 @@ function InsightsPage() {
         {!tasksError ? (
           <CurrentBalanceSnapshot
             tasks={selectedTasks}
-            history={currentBalanceHistoryQuery.data ?? []}
-            startDate={currentBalanceStartDate}
-            endDate={presetEndDate}
-            isLoading={tasksLoading || currentBalanceHistoryQuery.isLoading}
-            error={
-              currentBalanceHistoryQuery.isError
-                ? currentBalanceHistoryQuery.error
-                : null
+            data={currentBalanceQuery.data}
+            isLoading={
+              tasksLoading ||
+              (selectedIds.length > 0 && currentBalanceQuery.isLoading)
             }
-            onRetry={() => void currentBalanceHistoryQuery.refetch()}
+            error={
+              currentBalanceQuery.isError ? currentBalanceQuery.error : null
+            }
+            onRetry={() => void currentBalanceQuery.refetch()}
           />
         ) : null}
 
@@ -390,22 +376,27 @@ function InsightsPage() {
 }
 
 function RegistrationMomentum({
-  history,
+  data,
   referenceDate,
   isLoading,
   error,
   onRetry,
 }: {
-  history: HistoryEntryResponse[];
+  data: RegistrationMomentumResponse | undefined;
   referenceDate: string;
   isLoading: boolean;
   error: Error | null;
   onRetry: () => void;
 }) {
-  const momentum = useMemo(
-    () => analyzeRegistrationMomentum(history, referenceDate),
-    [history, referenceDate],
-  );
+  const momentum = {
+    currentStreak: data?.current_streak ?? 0,
+    longestStreak: data?.longest_streak ?? 0,
+    months: Object.entries(data?.months ?? {}).map(([key, recordedDays]) => {
+      const [year, month] = key.split("-");
+      const label = MONTH_NAMES[Number(month) - 1] ?? key;
+      return { key, label, accessibleLabel: `${label} ${year}`, recordedDays };
+    }),
+  };
   const highestMonthlyCount = Math.max(
     1,
     ...momentum.months.map((month) => month.recordedDays),
@@ -509,39 +500,25 @@ function RegistrationMomentum({
 
 function CurrentBalanceSnapshot({
   tasks,
-  history,
-  startDate,
-  endDate,
+  data,
   isLoading,
   error,
   onRetry,
 }: {
   tasks: TaskResponse[];
-  history: HistoryEntryResponse[];
-  startDate: string;
-  endDate: string;
+  data: BalanceAnalysisResponse | undefined;
   isLoading: boolean;
   error: Error | null;
   onRetry: () => void;
 }) {
-  const analysis = useMemo(
-    () =>
-      analyzeThirtyDayBalance({
-        commitments: tasks.map((task) => ({
-          id: task.id,
-          name: task.name,
-          color: getCommitmentCategoryMetadata(task.category).color,
-        })),
-        events: history.map(({ entry }) => ({
-          commitmentId: entry.task_id,
-          date: entry.date,
-          contributes: entry.completed,
-        })),
-        startDate,
-        endDate,
-      }),
-    [endDate, history, startDate, tasks],
-  );
+  const analysis = data
+    ? presentBalance(data, tasks)
+    : {
+        score: null,
+        highlights: [],
+        unavailableReason:
+          "Select at least two commitments to evaluate your current balance.",
+      };
 
   if (isLoading) {
     return (
@@ -1194,26 +1171,26 @@ function HistoricalTrend({
     years.add(year);
     return [...years].sort((left, right) => right - left);
   }, [trend?.available_years, year]);
-  const pinnedMonthHistoryQuery = useLedgerHistory(
-    pinnedDatum ? { from: pinnedDatum.startDate, to: pinnedDatum.endDate } : {},
-    trend?.mode === "monthly" && Boolean(pinnedDatum),
+  const balanceQuery = useLedgerBalanceAnalysis(
+    trend && pinnedDatum
+      ? {
+          commitmentIds: trend.selected_commitment_ids,
+          startDate: pinnedDatum.startDate,
+          endDate: pinnedDatum.endDate,
+          mode: trend.mode,
+          referenceDate: trend.reference_date,
+          trendYear: trend.year,
+        }
+      : undefined,
   );
-  const balanceAnalysis = useMemo(
-    () =>
-      analyzePinnedTrendBalance({
-        trend,
-        pinnedDatum,
-        monthlyHistory: pinnedMonthHistoryQuery.data ?? [],
-      }),
-    [pinnedDatum, pinnedMonthHistoryQuery.data, trend],
-  );
-  const balanceAnalysisLoading =
-    isLoading ||
-    (trend?.mode === "monthly" && pinnedMonthHistoryQuery.isLoading);
-  const balanceAnalysisError =
-    trend?.mode === "monthly" && pinnedMonthHistoryQuery.isError
-      ? pinnedMonthHistoryQuery.error
-      : null;
+  const balanceAnalysis = balanceQuery.data
+    ? presentBalance(
+        balanceQuery.data,
+        trend?.series.map(({ task }) => task) ?? [],
+      )
+    : null;
+  const balanceAnalysisLoading = isLoading || balanceQuery.isLoading;
+  const balanceAnalysisError = balanceQuery.error;
 
   return (
     <section className="mt-8 space-y-7 md:mt-12">
@@ -1292,7 +1269,7 @@ function HistoricalTrend({
         analysis={balanceAnalysis}
         isLoading={balanceAnalysisLoading}
         error={balanceAnalysisError}
-        onRetry={() => void pinnedMonthHistoryQuery.refetch()}
+        onRetry={() => void balanceQuery.refetch()}
       />
 
       {isLoading ? (
@@ -1656,59 +1633,6 @@ function ErrorState({
   );
 }
 
-function analyzePinnedTrendBalance({
-  trend,
-  pinnedDatum,
-  monthlyHistory,
-}: {
-  trend: InsightsTrendResponse | undefined;
-  pinnedDatum: TrendChartDatum | undefined;
-  monthlyHistory: HistoryEntryResponse[];
-}): TrendHighlightAnalysis | null {
-  if (!trend || !pinnedDatum) return null;
-
-  const commitments = trend.series.map((series) => ({
-    id: series.task.id,
-    name: series.task.name,
-    color: getCommitmentCategoryMetadata(series.task.category).color,
-  }));
-
-  if (trend.mode === "monthly") {
-    return analyzeThirtyDayBalance({
-      commitments,
-      events: monthlyHistory.map(({ entry }) => ({
-        commitmentId: entry.task_id,
-        date: entry.date,
-        contributes: entry.completed,
-      })),
-      startDate: pinnedDatum.startDate,
-      endDate: pinnedDatum.endDate,
-    });
-  }
-
-  const firstSeries = trend.series[0];
-  if (!firstSeries) return null;
-
-  const pinnedPointIndex = firstSeries.points.findIndex(
-    (point) =>
-      point.start_date === pinnedDatum.startDate &&
-      point.end_date === pinnedDatum.endDate,
-  );
-  if (pinnedPointIndex < 0) return null;
-
-  const checkpoints = firstSeries.points
-    .slice(0, pinnedPointIndex + 1)
-    .map((point, pointIndex) => ({
-      date: point.end_date,
-      shares: trend.series.map((series) => ({
-        commitmentId: series.task.id,
-        percentage: series.points[pointIndex]?.distribution_percentage ?? 0,
-      })),
-    }));
-
-  return analyzeCumulativeBalanceTrend({ commitments, checkpoints });
-}
-
 function balanceToneClasses(tone: BalanceTone): {
   badge: string;
   dot: string;
@@ -1831,88 +1755,6 @@ function calendarDayDifference(startDate: string, endDate: string): number {
   const startOrdinal = Date.UTC(startYear, startMonth - 1, startDay);
   const endOrdinal = Date.UTC(endYear, endMonth - 1, endDay);
   return Math.round((endOrdinal - startOrdinal) / 86_400_000);
-}
-
-function analyzeRegistrationMomentum(
-  history: HistoryEntryResponse[],
-  referenceDate: string,
-): RegistrationMomentumAnalysis {
-  const recordedDates = [
-    ...new Set(
-      history
-        .map(({ entry }) => entry.date)
-        .filter((entryDate) => entryDate <= referenceDate),
-    ),
-  ].sort();
-  const recordedDateSet = new Set(recordedDates);
-
-  let longestStreak = 0;
-  let runningStreak = 0;
-  let previousDate: string | null = null;
-  for (const recordedDate of recordedDates) {
-    runningStreak =
-      previousDate !== null &&
-      calendarDayDifference(previousDate, recordedDate) === 1
-        ? runningStreak + 1
-        : 1;
-    longestStreak = Math.max(longestStreak, runningStreak);
-    previousDate = recordedDate;
-  }
-
-  const yesterday = addCalendarDays(referenceDate, -1);
-  let streakCursor = recordedDateSet.has(referenceDate)
-    ? referenceDate
-    : recordedDateSet.has(yesterday)
-      ? yesterday
-      : null;
-  let currentStreak = 0;
-  while (streakCursor && recordedDateSet.has(streakCursor)) {
-    currentStreak += 1;
-    streakCursor = addCalendarDays(streakCursor, -1);
-  }
-
-  const currentMonth = referenceDate.slice(0, 7);
-  const earliestMonth = recordedDates[0]?.slice(0, 7) ?? currentMonth;
-  const firstVisibleMonth = [
-    shiftCalendarMonth(currentMonth, -5),
-    earliestMonth,
-  ]
-    .sort()
-    .at(-1)!;
-  const recordedDaysByMonth = new Map<string, number>();
-  recordedDates.forEach((recordedDate) => {
-    const monthKey = recordedDate.slice(0, 7);
-    recordedDaysByMonth.set(
-      monthKey,
-      (recordedDaysByMonth.get(monthKey) ?? 0) + 1,
-    );
-  });
-
-  const months: RegistrationMonth[] = [];
-  for (
-    let monthKey = firstVisibleMonth;
-    monthKey <= currentMonth;
-    monthKey = shiftCalendarMonth(monthKey, 1)
-  ) {
-    const [year = 0, month = 1] = monthKey.split("-").map(Number);
-    const monthLabel = MONTH_NAMES[month - 1] ?? monthKey;
-    months.push({
-      key: monthKey,
-      label: monthLabel,
-      accessibleLabel: `${monthLabel} ${year}`,
-      recordedDays: recordedDaysByMonth.get(monthKey) ?? 0,
-    });
-  }
-
-  return { currentStreak, longestStreak, months };
-}
-
-function shiftCalendarMonth(value: string, amount: number): string {
-  const [year = 0, month = 1] = value.split("-").map(Number);
-  const monthIndex = year * 12 + month - 1 + amount;
-  const shiftedYear = Math.floor(monthIndex / 12);
-  const shiftedMonth = (monthIndex % 12) + 1;
-  return `${String(shiftedYear).padStart(4, "0")}-${String(shiftedMonth).padStart(2, "0")}`;
 }
 
 function formatExactDate(value: string): string {

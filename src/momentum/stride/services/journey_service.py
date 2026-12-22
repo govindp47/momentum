@@ -197,6 +197,44 @@ class JourneyService:
 
         return journey
 
+    def review_achievements(
+        self,
+        *,
+        tracking_method: TrackingMethod,
+        target_value: float,
+        start_date: date | None,
+        target_date: date | None,
+        chapter_mode: CountChapterMode | None,
+        chapter_names: list[str] | None,
+        chapter_blueprint: str | None,
+        achievements: list[AchievementDraft | CatalogAchievementDraft] | None,
+    ) -> None:
+        """Validate a draft against the creation rules without allocating chapter IDs."""
+        rules.validate_target_value(target_value, tracking_method)
+        start = start_date if start_date is not None else self._clock().date()
+        rules.validate_journey_dates(start, target_date)
+        mode, chapters, _ = rules.validate_count_chapters(
+            method=tracking_method,
+            target_value=target_value,
+            mode=chapter_mode,
+            chapter_names=chapter_names,
+            chapter_blueprint=chapter_blueprint,
+        )
+        chapter_ids = tuple(range(1, len(chapters) + 1))
+        for definition in self._validate_achievements(
+            achievements, target_value=target_value, tracking_method=tracking_method
+        ):
+            if isinstance(definition, CatalogAchievementDraft):
+                bind_criterion(
+                    definition.criteria,
+                    method=tracking_method,
+                    target=target_value,
+                    start=start,
+                    deadline=target_date,
+                    mode=mode,
+                    chapter_ids=chapter_ids,
+                )
+
     # ------------------------------------------------------------------
     # Read
     # ------------------------------------------------------------------

@@ -71,12 +71,6 @@ export interface DailyEntryResponse {
   updated_at: string; // ISO datetime string
 }
 
-export interface DailyEntryRecordRequest {
-  task_id: number;
-  date: string; // ISO date string YYYY-MM-DD
-  completed: boolean;
-}
-
 export interface DailyEntryBatchItemRequest {
   task_id: number;
   completed: boolean;
@@ -176,4 +170,35 @@ export interface InsightsTrendResponse {
   period_count: number;
   selected_commitment_ids: number[];
   series: InsightsTrendSeriesResponse[];
+}
+
+export interface BalanceAnalysisParams {
+  commitmentIds: readonly number[];
+  startDate: string;
+  endDate: string;
+  mode?: InsightsTrendMode;
+  referenceDate?: string;
+  trendYear?: number;
+}
+
+export interface BalanceSignalResponse {
+  key: string;
+  title: string;
+  value: string;
+  detail: string;
+  tone: "positive" | "neutral" | "attention" | "critical";
+  subject_id: number | null;
+}
+
+export interface BalanceAnalysisResponse {
+  score: number | null;
+  level: string;
+  highlights: BalanceSignalResponse[];
+  unavailable_reason: string | null;
+}
+
+export interface RegistrationMomentumResponse {
+  current_streak: number;
+  longest_streak: number;
+  months: Record<string, number>;
 }

@@ -42,7 +42,6 @@ class Journey:
     chapter_mode: CountChapterMode | None = None
     chapter_blueprint: str | None = None
     boost_policy_version: int = 1
-    historical_goal_met: bool = False
     completed_at: datetime | None = None
     completion_event_id: int | None = None
     started_at: datetime | None = None
@@ -114,7 +113,6 @@ class Milestone:
     status: MilestoneStatus
     created_at: datetime
     completed_at: datetime | None
-    historical_completion: bool = False
 
     @property
     def is_completed(self) -> bool:
@@ -146,7 +144,6 @@ class ProgressEvent:
     occurred_at: datetime
     note: str | None
     created_at: datetime
-    historical_chapter_reward: bool = False
 
 
 # ── Derived data structures ───────────────────────────────────────────────────
@@ -250,7 +247,6 @@ class AchievementDefinition:
     position: int
     created_at: datetime
     progress: AchievementProgress
-    historical_completed_at: datetime | None
     moment_transaction_id: int | None
 
     @property

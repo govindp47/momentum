@@ -20,6 +20,7 @@ from momentum.ledger.services.tracking_service import (
 from momentum.moments.services.moments_service import MomentsService
 from momentum.observability.service import BackendTelemetryService
 from momentum.stride.services.achievement_service import AchievementService
+from momentum.stride.services.activity_service import ActivityService
 from momentum.stride.services.export_service import ExportService
 from momentum.stride.services.journey_service import JourneyService
 from momentum.stride.services.milestone_service import MilestoneService
@@ -139,6 +140,12 @@ def get_stride_export_service(
 ) -> ExportService:
     """Return the Stride export service."""
     return context.stride_export_service
+
+
+def get_stride_activity_service(
+    context: Annotated[AppContext, Depends(get_app_context)],
+) -> ActivityService:
+    return context.stride_activity_service
 
 
 def get_dashboard_service(

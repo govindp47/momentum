@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import date, timedelta
 
+from momentum.ledger.domain.balance import (
+    BalanceAnalysis,
+    balance_ranges,
+    cumulative_balance,
+    short_balance,
+)
 from momentum.ledger.domain.errors import InvalidDateError, InvalidTaskError, TaskNotFoundError
 from momentum.ledger.domain.models import (
     InsightsCommitmentStats,
@@ -29,6 +37,13 @@ from momentum.ledger.domain.rules import (
 )
 from momentum.ledger.repositories.entry_repository import EntryRepository
 from momentum.ledger.repositories.task_repository import TaskRepository
+
+
+@dataclass(frozen=True, slots=True)
+class RegistrationMomentum:
+    current_streak: int
+    longest_streak: int
+    months: dict[str, int]
 
 
 class StatsService:
@@ -159,6 +174,81 @@ class StatsService:
             total_completed_days=total_completed_days,
             commitment_stats=commitment_stats,
         )
+
+    def registration_momentum(self, reference_date: date) -> RegistrationMomentum:
+        days = self._entries.registration_dates(reference_date)
+        day_set = set(days)
+        latest = reference_date.toordinal()
+        if reference_date not in day_set:
+            latest -= 1
+
+        current = 0
+        while latest >= 1 and date.fromordinal(latest) in day_set:
+            current += 1
+            latest -= 1
+
+        longest = run = 0
+        previous = 0
+        for day in days:
+            ordinal = day.toordinal()
+            run = run + 1 if ordinal == previous + 1 else 1
+            longest = max(longest, run)
+            previous = ordinal
+
+        month = reference_date.replace(day=1)
+        earliest = days[0].replace(day=1) if days else month
+        available = (month.year - earliest.year) * 12 + month.month - earliest.month
+        counts = Counter(day.isoformat()[:7] for day in days)
+        month_keys = [
+            _shift_month(month, offset).isoformat()[:7] for offset in range(-min(5, available), 1)
+        ]
+        months = {key: counts[key] for key in month_keys}
+        return RegistrationMomentum(current, longest, months)
+
+    def balance_analysis(
+        self,
+        task_ids: Sequence[int],
+        start_date: date,
+        end_date: date,
+        *,
+        mode: InsightsTrendMode,
+        reference_date: date | None,
+        trend_year: int | None,
+    ) -> BalanceAnalysis:
+        validate_insights_date_range(start_date, end_date)
+        if mode is InsightsTrendMode.CUMULATIVE:
+            trend = self.compute_insights_trend(
+                task_ids, reference_date or end_date, trend_year or end_date.year, mode
+            )
+            points = trend.series[0].points
+            checkpoints = [
+                (
+                    point.end_date,
+                    [series.points[index].distribution_percentage for series in trend.series],
+                )
+                for index, point in enumerate(points)
+                if point.end_date <= end_date
+            ]
+            return cumulative_balance([series.task for series in trend.series], checkpoints)
+
+        tasks = self._resolve_insights_tasks(task_ids)
+        ranges = [
+            (start_date, end_date),
+            *balance_ranges(start_date, end_date, 3),
+            *balance_ranges(start_date, end_date, 4),
+        ]
+        indexed = {
+            bounds: index
+            for index, bounds in enumerate(
+                dict.fromkeys(bounds for bounds in ranges if bounds[0] <= bounds[1])
+            )
+        }
+        counts = self._entries.get_insights_range_counts(task_ids, list(indexed))
+        windows = [
+            [counts.get((task.id, indexed.get(bounds, -1)), (0, 0))[0] for task in tasks]
+            for bounds in ranges
+        ]
+        return short_balance(tasks, windows[0], windows[1:4], windows[4:])
 
     def compute_insights_trend(
         self,

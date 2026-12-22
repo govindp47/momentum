@@ -142,7 +142,6 @@ def test_authenticated_exact_contracts_and_cursor(
                 "progress": {"value": 5, "target": 5},
                 "completed_at": "2024-01-02T09:00:00",
                 "completion_event_id": event.json()["id"],
-                "historical_completed_at": None,
                 "moment_transaction_id": i,
                 "moments_earned": 150,
             }
@@ -369,6 +368,63 @@ def test_chapter_identity_order_and_effective_finish_survive_corrections(
     # Removing a required chapter removes the automatic finish anchor.
     assert client.post(f"{url}/milestones/{last}/reopen").status_code == 204
     assert not any(d["completed_at"] for d in details())
+
+
+def test_named_chapter_edits_preserve_recorded_positions_and_achievement_targets(
+    api: tuple[TestClient, AppContext, list[datetime]],
+) -> None:
+    client, _, _ = api
+    login(client)
+    url = create(
+        client,
+        [typed({"kind": "chapter", "chapter": 4})],
+        tracking_method="count",
+        unit="books",
+        target_value=5,
+        chapter_mode="individual",
+        chapter_names=["First", "Recorded", "Optional", "Required", "Last"],
+    )
+    milestones = f"{url}/milestones"
+    original = client.get(milestones).json()
+    first, recorded, optional, required, last = [chapter["id"] for chapter in original]
+    logged = client.post(f"{url}/progress", json={"milestone_id": recorded})
+    assert logged.status_code == 201, logged.text
+    chapters_with_progress = client.get(milestones).json()
+
+    requests = [
+        client.patch(f"{milestones}/{recorded}", json={"name": "Renamed"}),
+        client.delete(f"{milestones}/{first}"),
+        client.delete(f"{milestones}/{required}"),
+        client.post(
+            f"{milestones}/reorder",
+            json={"ordered_ids": [recorded, first, optional, required, last]},
+        ),
+    ]
+    for response in requests:
+        assert response.status_code == 409, response.text
+    assert client.get(milestones).json() == chapters_with_progress
+
+    ordered = client.post(
+        f"{milestones}/reorder", json={"ordered_ids": [first, recorded, required, last, optional]}
+    )
+    assert ordered.status_code == 204, ordered.text
+    assert client.delete(f"{milestones}/{optional}").status_code == 204
+    chapters = client.get(milestones).json()
+    assert [chapter["id"] for chapter in chapters] == [first, recorded, required, last]
+    assert [chapter["is_completed"] for chapter in chapters] == [False, True, False, False]
+    assert client.get(url).json()["target_value"] == 4
+    achievement = client.get(f"{url}/achievements").json()["achievements"][0]
+    assert achievement["criterion"]["chapter_ids"] == [required]
+    balance = client.get(f"{MOMENTS}/balance").json()
+    preview = client.get(
+        f"{url}/achievement-preview",
+        params={"steps": 2, "current_chapter": first, "next_chapter": required},
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json() == [[], [achievement["id"]]]
+    assert client.get(milestones).json() == chapters
+    assert client.get(f"{url}/progress").json() == [logged.json()]
+    assert client.get(f"{MOMENTS}/balance").json() == balance
 
 
 def test_decimal_progress_agrees_with_achievement_and_journey_rewards(
@@ -601,3 +657,141 @@ def test_openapi_lists_all_picker_kinds(api: tuple[TestClient, AppContext, list[
         "chapter",
         "chapter_sequence",
     }
+
+
+def test_stride_read_models_use_current_evidence(
+    api: tuple[TestClient, AppContext, list[datetime]],
+) -> None:
+    client, _, _ = api
+    activity_url = "/api/v1/stride/activity"
+    assert client.get(activity_url).status_code == 401
+    login(client)
+    url = create(
+        client,
+        [typed({"kind": "progress", "measure": "amount", "value": 1})],
+        quick_add_values=[1],
+    )
+    create(client, [], name="Built-in trophies")
+    details = client.get(f"{url}/achievements").json()
+    achievement_id = details["achievements"][0]["id"]
+    preview = client.get(f"{url}/achievement-preview", params={"steps": 2})
+    assert preview.status_code == 200, preview.text
+    assert preview.json() == [[achievement_id], []]
+    assert client.get(f"{url}/checkpoints").json() == []
+    assert client.get(f"{MOMENTS}/balance").json() == {"balance": 0}
+
+    for stamp in ("2024-01-01T00:15:00", "2023-12-31T23:00:00Z"):
+        response = client.post(f"{url}/progress", json={"value": 1, "occurred_at": stamp})
+        assert response.status_code == 201, response.text
+    checkpoints = client.get(f"{url}/checkpoints").json()
+    earlier, later = [event["id"] for event in checkpoints]
+    assert earlier > later
+    assert client.get(f"{url}/activity-years").json() == [2024, 2023]
+
+    params = {
+        "start_date": "2024-01-01",
+        "end_date": "2024-01-01",
+        "timezone": "Asia/Kolkata",
+        "limit": 1,
+    }
+    page = client.get(activity_url, params=params)
+    assert page.status_code == 200, page.text
+    assert page.json()["count"] == 2
+    assert page.json()["next_offset"] == 1
+    assert page.json()["achievements"] == 1
+    assert page.json()["entries"][0]["day"] == "2024-01-01"
+    second_page = client.get(activity_url, params={**params, "offset": 1}).json()
+    assert second_page["next_offset"] is None
+    assert second_page["entries"][0]["event"]["id"] != page.json()["entries"][0]["event"]["id"]
+    assert client.get(activity_url, params={**params, "timezone": "../invalid"}).status_code == 400
+
+    collection = client.get("/api/v1/stride/achievements/collection").json()
+    earned = next(trophy for trophy in collection if trophy["detail"] is not None)
+    assert earned["detail"]["moments_earned"] > 0
+    assert earned["earned_at"] == earned["detail"]["completed_at"]
+    assert any(
+        trophy["detail"] is None and not trophy["award"]["is_unlocked"] for trophy in collection
+    )
+    assert client.get(f"{url}/moments-total").json() == page.json()["moments"]
+
+    rewind = f"{url}/progress/{earlier}/rewind"
+    assert client.get(rewind).json() == [later, earlier]
+    assert client.post(rewind, json={"event_ids": [earlier]}).status_code == 409
+    assert len(client.get(f"{url}/checkpoints").json()) == 2
+    assert client.post(rewind, json={"event_ids": [later, earlier]}).status_code == 204
+    assert client.get(f"{url}/moments-total").json() == 0
+    assert client.get(activity_url, params=params).json()["count"] == 0
+
+
+def test_activity_calendar_uses_local_years_and_falls_back_to_the_latest_activity(
+    api: tuple[TestClient, AppContext, list[datetime]],
+) -> None:
+    client, _, _ = api
+    calendar = "/api/v1/stride/activity/calendar"
+    kolkata = {"timezone": "Asia/Kolkata", "reference_year": 2025}
+    assert client.get(calendar, params=kolkata).status_code == 401
+    login(client)
+    assert client.get(calendar, params=kolkata).json() == {"year": 2025, "years": [], "entries": []}
+
+    url = create(client, [])
+    earlier = client.post(
+        f"{url}/progress", json={"value": 1, "occurred_at": "2023-12-30T12:00:00Z"}
+    )
+    crossing = client.post(
+        f"{url}/progress", json={"value": 1, "occurred_at": "2023-12-31T23:00:00Z"}
+    )
+    assert earlier.status_code == 201, earlier.text
+    assert crossing.status_code == 201, crossing.text
+    earlier_id, crossing_id = earlier.json()["id"], crossing.json()["id"]
+
+    response = client.get(calendar, params=kolkata)
+    assert response.status_code == 200, response.text
+    latest = response.json()
+    assert latest["year"] == 2024
+    assert latest["years"] == [2024, 2023]
+    assert [(entry["day"], entry["event"]["id"]) for entry in latest["entries"]] == [
+        ("2024-01-01", crossing_id)
+    ]
+    previous = client.get(calendar, params={**kolkata, "year": 2023}).json()
+    assert previous["year"] == 2023
+    assert [(entry["day"], entry["event"]["id"]) for entry in previous["entries"]] == [
+        ("2023-12-30", earlier_id)
+    ]
+    assert client.get(calendar, params={**kolkata, "year": 2022}).json() == latest
+
+    utc = client.get(calendar, params={**kolkata, "timezone": "UTC"}).json()
+    assert utc["years"] == [2023]
+    assert utc["year"] == 2023
+    assert [(entry["day"], entry["event"]["id"]) for entry in utc["entries"]] == [
+        ("2023-12-31", crossing_id),
+        ("2023-12-30", earlier_id),
+    ]
+
+
+def test_review_achievement_draft_validates_without_creating_journey(
+    api: tuple[TestClient, AppContext, list[datetime]],
+) -> None:
+    client, _, _ = api
+    login(client)
+    review = f"{JOURNEYS}/review-achievements"
+    assert (
+        client.post(
+            review,
+            json={
+                **DISTANCE,
+                "achievements": [typed({"kind": "progress", "measure": "percent", "value": 120})],
+            },
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            review,
+            json={
+                **DISTANCE,
+                "achievements": [typed({"kind": "progress", "measure": "percent", "value": 50})],
+            },
+        ).status_code
+        == 204
+    )
+    assert client.get(JOURNEYS).json() == []

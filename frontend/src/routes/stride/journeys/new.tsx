@@ -31,7 +31,11 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { formatLocalDate, useCreateJourney } from "@/hooks/queries/use-stride";
+import {
+  formatLocalDate,
+  useCreateJourney,
+  useReviewJourneyAchievements,
+} from "@/hooks/queries/use-stride";
 import {
   JOURNEY_CATEGORIES,
   journeyCategoryMetadata,
@@ -76,6 +80,7 @@ const JOURNEY_STEPS = [
 function NewJourneyPage() {
   const navigate = useNavigate();
   const createJourney = useCreateJourney();
+  const reviewAchievements = useReviewJourneyAchievements();
   const [stepIndex, setStepIndex] = useState(0);
   const step = JOURNEY_STEPS[stepIndex] ?? JOURNEY_STEPS[0];
   const stepNumber = stepIndex + 1;
@@ -252,8 +257,19 @@ function NewJourneyPage() {
   };
 
   const handleContinue = () => {
-    if (!stepIsValid || step.id === "preview") return;
-    setStepIndex((value) => Math.min(value + 1, JOURNEY_STEPS.length - 1));
+    if (!stepIsValid || step.id === "preview" || reviewAchievements.isPending)
+      return;
+    const advance = () =>
+      setStepIndex((value) => Math.min(value + 1, JOURNEY_STEPS.length - 1));
+    if (step.id === "achievements" && allAchievementsCanSave) {
+      reviewAchievements.mutate(journeyRequest, {
+        onSuccess: advance,
+        onError: (error) =>
+          toast.error(error.message || "Couldn’t validate the achievements."),
+      });
+      return;
+    }
+    advance();
   };
 
   return (
@@ -713,7 +729,11 @@ function NewJourneyPage() {
             <div className="flex items-center justify-between border-t border-border/60 bg-background/20 px-4 py-3 md:px-5">
               <Button
                 variant="ghost"
-                disabled={stepIndex === 0 || createJourney.isPending}
+                disabled={
+                  stepIndex === 0 ||
+                  createJourney.isPending ||
+                  reviewAchievements.isPending
+                }
                 onClick={() => setStepIndex((value) => Math.max(0, value - 1))}
                 className="rounded-2xl"
               >
@@ -721,7 +741,7 @@ function NewJourneyPage() {
               </Button>
               {step.id !== "preview" ? (
                 <Button
-                  disabled={!stepIsValid}
+                  disabled={!stepIsValid || reviewAchievements.isPending}
                   onClick={handleContinue}
                   className="rounded-2xl"
                 >

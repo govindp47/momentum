@@ -69,42 +69,19 @@ function StrideAchievementsPage() {
   const [sort, setSort] = useState<TrophySort>("recent");
   const locked = status === "locked";
 
-  const { collection, journeys, legacyQueries, detailsByJourney } =
-    useAchievementCollection(locked);
-  const lockQueries = [journeys, ...legacyQueries];
-  const loadingLocks =
-    locked && lockQueries.some((query) => !query.data && query.isPending);
-  const failedLocks =
-    locked && lockQueries.some((query) => !query.data && query.isError);
-  const details = new Map(
-    [...detailsByJourney.values()].flatMap((query) =>
-      (query.data?.achievements ?? []).map(
-        (detail) => [detail.key, detail] as const,
-      ),
-    ),
+  const collection = useAchievementCollection();
+  const entries = (collection.data ?? []).map(
+    ({ award, detail, earned_at }): TrophyEntry => {
+      const date = earned_at ? parseISO(earned_at) : undefined;
+      return {
+        award,
+        detail: detail ?? undefined,
+        date,
+        day: date && formatLocalDate(date),
+        moments: detail?.moments_earned ?? 0,
+      };
+    },
   );
-  const entries = [
-    ...(collection.data ?? []),
-    ...legacyQueries.flatMap((query) =>
-      (query.data ?? []).filter((award) => !award.is_unlocked),
-    ),
-  ].map((award): TrophyEntry => {
-    const detail = details.get(award.key);
-    const configured = award.key.startsWith("custom:");
-    // Derived legacy trophies report the evaluation time instead of a historical unlock.
-    const date =
-      configured && award.unlocked_at ? parseISO(award.unlocked_at) : undefined;
-    return {
-      award,
-      detail,
-      date,
-      day: date && formatLocalDate(date),
-      moments:
-        award.is_unlocked && configured && !detail
-          ? null
-          : (detail?.moments_earned ?? 0),
-    };
-  });
 
   const today = new Date();
   const end = formatLocalDate(today);
@@ -151,23 +128,6 @@ function StrideAchievementsPage() {
       moments: monthTally.moments,
     };
   });
-  const missingQueries = new Set(
-    earned.flatMap(({ award, moments }) => {
-      const query =
-        award.journey_id === null
-          ? undefined
-          : detailsByJourney.get(award.journey_id);
-      return moments === null && query ? [query] : [];
-    }),
-  );
-  const retryMoments = [...missingQueries].some((query) => !query.isFetching)
-    ? () => {
-        for (const query of missingQueries) {
-          if (!query.isFetching) void query.refetch();
-        }
-      }
-    : undefined;
-
   return (
     <AppShell subApp="stride">
       <div className="mx-auto w-full max-w-5xl animate-fade-up space-y-5 pb-12 md:space-y-6">
@@ -184,7 +144,7 @@ function StrideAchievementsPage() {
             {collection.data ? (
               <>
                 <CollectionTally tally={tally} />
-                <TrophyChronicle months={months} retry={retryMoments} />
+                <TrophyChronicle months={months} />
               </>
             ) : collection.isError ? (
               <div
@@ -254,37 +214,12 @@ function StrideAchievementsPage() {
 
             <div className="mt-3 flex min-h-8 flex-wrap items-center justify-between gap-2 border-t border-violet-500/20 pt-2">
               <div aria-live="polite">
-                {loadingLocks ? (
-                  <Skeleton
-                    role="status"
-                    aria-label="Loading locked trophies"
-                    className="h-4 w-34 rounded-full"
-                  />
-                ) : (
-                  <CollectionTally
-                    tally={filteredTally}
-                    compact
-                    locked={locked}
-                  />
-                )}
+                <CollectionTally
+                  tally={filteredTally}
+                  compact
+                  locked={locked}
+                />
               </div>
-              {failedLocks && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="rounded-2xl"
-                  disabled={lockQueries.some(
-                    (query) => query.isError && query.isFetching,
-                  )}
-                  onClick={() => {
-                    for (const query of lockQueries) {
-                      if (query.isError) void query.refetch();
-                    }
-                  }}
-                >
-                  Retry locked trophies
-                </Button>
-              )}
             </div>
 
             {visible.length > 0 ? (
@@ -292,57 +227,42 @@ function StrideAchievementsPage() {
                 className={cn(trailGrid, "mx-auto mt-3 pb-2")}
                 style={{ maxWidth: `${Math.min(visible.length, 5) * 13}rem` }}
               >
-                {visible.map(({ award, detail, date, moments }) => {
-                  const query =
-                    award.journey_id === null
-                      ? undefined
-                      : detailsByJourney.get(award.journey_id);
-                  return (
-                    <TrophyStop
-                      key={award.key}
-                      award={award}
-                      detail={detail}
-                      date={date}
-                      moments={moments}
-                      retry={
-                        moments === null && query && !query.isFetching
-                          ? () => void query.refetch()
-                          : undefined
-                      }
-                    />
-                  );
-                })}
+                {visible.map(({ award, detail, date, moments }) => (
+                  <TrophyStop
+                    key={award.key}
+                    award={award}
+                    detail={detail}
+                    date={date}
+                    moments={moments}
+                  />
+                ))}
               </ol>
-            ) : loadingLocks ? (
-              <Skeleton className="mt-3 h-38 rounded-2xl" />
             ) : (
-              !failedLocks && (
-                <div className="mt-3 grid min-h-32 place-items-center rounded-2xl border border-dashed border-violet-500/25 bg-background/45 px-4 py-5 text-center">
-                  <div>
-                    {locked ? (
-                      <LockKeyhole
-                        aria-hidden="true"
-                        className="mx-auto mb-2 size-4 text-muted-foreground"
-                      />
-                    ) : (
-                      <Trophy
-                        aria-hidden="true"
-                        className="mx-auto mb-2 size-4 text-violet-700 dark:text-violet-300"
-                      />
-                    )}
-                    <p className="text-sm font-semibold">
-                      {locked
-                        ? "No locked trophies"
-                        : "No trophies in this stretch"}
-                    </p>
-                    {!locked && earned.length === 0 && (
-                      <Button variant="link" size="sm" asChild>
-                        <Link to="/stride/journeys">Explore journeys</Link>
-                      </Button>
-                    )}
-                  </div>
+              <div className="mt-3 grid min-h-32 place-items-center rounded-2xl border border-dashed border-violet-500/25 bg-background/45 px-4 py-5 text-center">
+                <div>
+                  {locked ? (
+                    <LockKeyhole
+                      aria-hidden="true"
+                      className="mx-auto mb-2 size-4 text-muted-foreground"
+                    />
+                  ) : (
+                    <Trophy
+                      aria-hidden="true"
+                      className="mx-auto mb-2 size-4 text-violet-700 dark:text-violet-300"
+                    />
+                  )}
+                  <p className="text-sm font-semibold">
+                    {locked
+                      ? "No locked trophies"
+                      : "No trophies in this stretch"}
+                  </p>
+                  {!locked && earned.length === 0 && (
+                    <Button variant="link" size="sm" asChild>
+                      <Link to="/stride/journeys">Explore journeys</Link>
+                    </Button>
+                  )}
                 </div>
-              )
+              </div>
             )}
           </section>
         )}
@@ -366,13 +286,11 @@ function TrophyStop({
   detail,
   date,
   moments,
-  retry,
 }: {
   award: AchievementResponse;
   detail: AchievementDetailResponse | undefined;
   date: Date | undefined;
   moments: number | null;
-  retry?: (() => void) | undefined;
 }) {
   return (
     <li className="relative flex min-w-0 flex-col items-center">
@@ -411,7 +329,6 @@ function TrophyStop({
         earned={award.is_unlocked}
         earnedAt={date ? award.unlocked_at : undefined}
         moments={award.is_unlocked ? moments : 0}
-        onRetryMoments={retry}
         journey={
           award.journey_id !== null && award.journey_name ? (
             <Link
