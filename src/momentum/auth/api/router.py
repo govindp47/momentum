@@ -2,22 +2,29 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Coroutine
+
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 
 from momentum.api.dependencies import get_authentication_service, get_current_session
 from momentum.auth.api.schemas import (
     AuthenticatedUserResponse,
     AuthSessionResponse,
     AuthStatusResponse,
+    ChangePasswordRequest,
     DeveloperModeRequest,
     DeveloperModeResponse,
     LoginRequest,
     SignupRequest,
+    UpdateProfileRequest,
     session_response,
     user_response,
 )
 from momentum.auth.constants import AUTH_COOKIE_NAME
 from momentum.auth.domain.errors import (
+    AuthenticationSessionRequired,
     DeveloperAuthorizationRequired,
     InvalidAuthenticationInput,
     InvalidCredentials,
@@ -116,6 +123,28 @@ def me(
     return session_response(current, service)
 
 
+@router.patch(
+    "/me",
+    response_model=AuthenticatedUserResponse,
+    summary="Update the owner's display name",
+    responses={401: {"description": "An authenticated owner session is required."}},
+)
+def update_profile(
+    payload: UpdateProfileRequest,
+    response: Response,
+    current: CurrentSession = Depends(get_current_session),
+    service: AuthenticationService = Depends(get_authentication_service),
+) -> AuthenticatedUserResponse:
+    try:
+        user = service.update_profile(current, name=payload.name)
+    except InvalidAuthenticationInput as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+    response.headers["Cache-Control"] = "no-store"
+    return user_response(user)
+
+
 @router.post(
     "/developer-mode",
     response_model=DeveloperModeResponse,
@@ -134,3 +163,60 @@ def set_developer_mode(
         developer_authorized=service.is_developer_authorized(updated.user),
         developer_mode=service.developer_mode_active(updated),
     )
+
+
+class PasswordChangeRoute(APIRoute):
+    """Keep FastAPI validation errors from returning submitted credentials."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[None, None, Response]]:
+        handler = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except RequestValidationError:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="Check your current password and the length of your new password.",
+                ) from None
+
+        return handle
+
+
+password_router = APIRouter(route_class=PasswordChangeRoute)
+
+
+@password_router.post(
+    "/me/password",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Change the owner's password and sign out other sessions",
+    responses={
+        401: {"description": "An authenticated owner session is required."},
+        403: {"description": "Incorrect current password."},
+        422: {"description": "Invalid password change request."},
+    },
+)
+def change_password(
+    payload: ChangePasswordRequest,
+    response: Response,
+    current: CurrentSession = Depends(get_current_session),
+    service: AuthenticationService = Depends(get_authentication_service),
+) -> None:
+    try:
+        service.change_password(
+            current,
+            current_password=payload.current_password.get_secret_value(),
+            new_password=payload.new_password.get_secret_value(),
+        )
+    except AuthenticationSessionRequired as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+    except InvalidCredentials as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except InvalidAuthenticationInput as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+    response.headers["Cache-Control"] = "no-store"
+
+
+router.include_router(password_router)

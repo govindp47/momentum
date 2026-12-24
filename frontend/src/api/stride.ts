@@ -527,8 +527,7 @@ export const strideApi = {
    * GET /stride/export/csv
    * Export journey progress as a ZIP archive of CSV files.
    *
-   * Returns a raw Response so the caller can stream or download the binary ZIP.
-   * Do NOT parse the result through the JSON client — it is binary content.
+   * Build the relative API path for the binary ZIP download.
    *
    * @param journeyId - Optional journey numeric ID to export a single journey.
    */
@@ -537,5 +536,9 @@ export const strideApi = {
     return journeyId !== undefined
       ? `${base}?journey=${encodeURIComponent(String(journeyId))}`
       : base;
+  },
+
+  exportCsv(journeyId?: number): Promise<Blob> {
+    return apiClient.getBlob(strideApi.exportCsvUrl(journeyId));
   },
 };

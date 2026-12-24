@@ -7,6 +7,7 @@ import type {
   DeveloperModeResponse,
   LoginRequest,
   SignupRequest,
+  UpdateProfileRequest,
 } from "@/types/auth";
 
 export const AUTH_QUERY_KEY = ["auth", "session"] as const;
@@ -94,6 +95,43 @@ export function useSetDeveloperMode() {
             }
           : current,
       );
+    },
+  });
+}
+
+export function useChangePassword() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: authApi.changePassword,
+    gcTime: 0,
+    retry: false,
+    networkMode: "always",
+    onError: (error) => {
+      if (error instanceof ApiError && error.status === 401) {
+        expireSession(queryClient);
+      }
+    },
+  });
+}
+
+export function useUpdateProfile() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (payload: UpdateProfileRequest) =>
+      authApi.updateProfile(payload),
+    onSuccess: (user) => {
+      queryClient.setQueryData<AuthState>(AUTH_QUERY_KEY, (current) =>
+        current?.currentUser?.id === user.id
+          ? { ...current, currentUser: user }
+          : current,
+      );
+    },
+    onError: (error) => {
+      if (error instanceof ApiError && error.status === 401) {
+        expireSession(queryClient);
+      }
     },
   });
 }

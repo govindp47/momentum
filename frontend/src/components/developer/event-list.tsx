@@ -12,96 +12,82 @@ import {
   Server,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 
-import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import type {
   BackendLogEventResponse,
   FrontendErrorEventResponse,
 } from "@/types/developer";
 
+import { inspectionAccent } from "./inspection-ui";
+
 function formatTimestamp(value: string): string {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 }
 
-function getSeverityStyles(level: string) {
-  const normalized = level.toLowerCase();
-
-  if (normalized === "critical") {
-    return {
-      Icon: CircleAlert,
-      accent: "border-l-destructive",
-      icon: "bg-destructive text-destructive-foreground shadow-destructive/20",
-      badge: "border-destructive bg-destructive text-destructive-foreground",
-    };
-  }
-
-  if (normalized === "error") {
-    return {
-      Icon: AlertCircle,
-      accent: "border-l-destructive/70",
-      icon: "bg-destructive/10 text-destructive",
-      badge: "border-destructive/40 bg-destructive/10 text-destructive",
-    };
-  }
-
-  if (normalized === "warning") {
-    return {
-      Icon: AlertTriangle,
-      accent: "border-l-amber-500/70",
-      icon: "bg-amber-500/12 text-amber-700 dark:text-amber-300",
-      badge:
-        "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300",
-    };
-  }
-
-  if (normalized === "info") {
-    return {
-      Icon: Info,
-      accent: "border-l-sky-500/70",
-      icon: "bg-sky-500/10 text-sky-700 dark:text-sky-300",
-      badge: "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300",
-    };
-  }
-
-  return {
-    Icon: Code2,
-    accent: "border-l-border",
-    icon: "bg-muted text-muted-foreground",
-    badge: "text-muted-foreground",
-  };
-}
+const severityStyles = {
+  critical: {
+    Icon: CircleAlert,
+    tone: "border-destructive/65 bg-destructive/15 text-destructive",
+  },
+  error: {
+    Icon: AlertCircle,
+    tone: "border-destructive/40 bg-destructive/10 text-destructive",
+  },
+  warning: {
+    Icon: AlertTriangle,
+    tone: "border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300",
+  },
+  info: {
+    Icon: Info,
+    tone: "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300",
+  },
+};
 
 function SeverityBadge({ level }: { level: string }) {
-  const { badge } = getSeverityStyles(level);
+  const normalized = level.toLowerCase();
+  const { Icon, tone } =
+    normalized === "critical" ||
+    normalized === "error" ||
+    normalized === "warning" ||
+    normalized === "info"
+      ? severityStyles[normalized]
+      : {
+          Icon: Code2,
+          tone: "border-border bg-muted/50 text-muted-foreground",
+        };
 
   return (
-    <Badge
-      variant="outline"
+    <span
       className={cn(
-        "h-5 shrink-0 rounded-full px-2 text-[9px] font-bold uppercase tracking-[0.08em]",
-        badge,
+        "inline-flex max-w-full items-center gap-1.5 rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-bold wrap-anywhere uppercase",
+        tone,
       )}
     >
+      <Icon aria-hidden="true" className="size-3 shrink-0" />
       {level}
-    </Badge>
+    </span>
   );
 }
 
 function DetailGrid({ children }: { children: React.ReactNode }) {
-  return <dl className="grid gap-x-5 gap-y-2 sm:grid-cols-2">{children}</dl>;
+  return (
+    <dl className="min-w-0 divide-y divide-border/60 rounded-xl border border-border/70 bg-background/55 px-2.5">
+      {children}
+    </dl>
+  );
 }
 
 function Detail({ label, value }: { label: string; value: unknown }) {
   if (value === null || value === undefined || value === "") return null;
   return (
-    <div className="min-w-0 rounded-lg bg-background/60 px-2.5 py-2 ring-1 ring-border/50">
-      <dt className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-2 py-1.5">
+      <dt className="text-[11px] wrap-anywhere text-muted-foreground">
         {label}
       </dt>
-      <dd className="mt-1 break-words text-xs font-medium leading-relaxed text-foreground">
+      <dd className="font-mono text-[11px] leading-relaxed wrap-anywhere">
         {String(value)}
       </dd>
     </div>
@@ -120,16 +106,9 @@ function DetailSection({
   children: React.ReactNode;
 }) {
   return (
-    <section
-      className={cn(
-        "space-y-3 rounded-2xl border border-border/60 bg-muted/20 p-3.5",
-        wide && "lg:col-span-2",
-      )}
-    >
-      <h4 className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.08em] text-muted-foreground">
-        <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-background text-foreground ring-1 ring-border/60">
-          <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-        </span>
+    <section className={cn("min-w-0 space-y-2", wide && "lg:col-span-2")}>
+      <h4 className="flex items-center gap-2 text-xs font-semibold">
+        <Icon className={cn("size-3.5", inspectionAccent)} aria-hidden="true" />
         {title}
       </h4>
       {children}
@@ -141,8 +120,14 @@ function Trace({ label, value }: { label: string; value: string | null }) {
   if (!value) return null;
   return (
     <div>
-      <p className="mb-1.5 text-xs font-medium">{label}</p>
-      <pre className="max-h-80 overflow-auto rounded-lg border border-border/70 bg-muted/50 p-3 font-mono text-[11px] leading-relaxed text-foreground">
+      <p className="mb-1.5 text-[11px] font-medium text-muted-foreground">
+        {label}
+      </p>
+      <pre
+        tabIndex={0}
+        aria-label={label}
+        className="max-h-80 overflow-auto rounded-xl border border-border/70 bg-background/70 p-2.5 font-mono text-[11px] leading-relaxed focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-teal-500"
+      >
         {value}
       </pre>
     </div>
@@ -151,16 +136,15 @@ function Trace({ label, value }: { label: string; value: string | null }) {
 
 function Metadata({ value }: { value: Record<string, unknown> | null }) {
   if (!value || Object.keys(value).length === 0) return null;
-  return (
-    <pre className="max-h-64 overflow-auto rounded-lg border border-border/70 bg-muted/50 p-3 font-mono text-[11px] leading-relaxed">
-      {JSON.stringify(value, null, 2)}
-    </pre>
-  );
+  return <Trace label="Metadata" value={JSON.stringify(value, null, 2)} />;
 }
+
+const detailLayout =
+  "grid min-w-0 items-start gap-x-4 gap-y-3 rounded-b-xl border-t border-teal-500/20 bg-teal-500/4 px-3 py-3 lg:grid-cols-2";
 
 function FrontendDetails({ event }: { event: FrontendErrorEventResponse }) {
   return (
-    <div className="grid gap-3 border-t border-border/70 bg-muted/10 px-4 py-4 sm:px-5 lg:grid-cols-2">
+    <div className={detailLayout}>
       <DetailSection title="Summary" icon={Bug}>
         <DetailGrid>
           <Detail label="Severity" value={event.level} />
@@ -182,6 +166,16 @@ function FrontendDetails({ event }: { event: FrontendErrorEventResponse }) {
         </DetailGrid>
       </DetailSection>
 
+      {(event.stack || event.component_stack || event.cause) && (
+        <DetailSection title="Exception" icon={AlertCircle} wide>
+          <div className="space-y-3">
+            <Trace label="Stack trace" value={event.stack} />
+            <Trace label="Component stack" value={event.component_stack} />
+            <Trace label="Cause" value={event.cause} />
+          </div>
+        </DetailSection>
+      )}
+
       <DetailSection title="Runtime" icon={Code2}>
         <DetailGrid>
           <Detail label="Application version" value={event.app_version} />
@@ -193,16 +187,6 @@ function FrontendDetails({ event }: { event: FrontendErrorEventResponse }) {
           <Detail label="Online" value={event.online_status ? "Yes" : "No"} />
         </DetailGrid>
       </DetailSection>
-
-      {(event.stack || event.component_stack || event.cause) && (
-        <DetailSection title="Exception" icon={AlertCircle} wide>
-          <div className="space-y-3">
-            <Trace label="Stack trace" value={event.stack} />
-            <Trace label="Component stack" value={event.component_stack} />
-            <Trace label="Cause" value={event.cause} />
-          </div>
-        </DetailSection>
-      )}
 
       <DetailSection title="Context" icon={Braces}>
         <DetailGrid>
@@ -221,7 +205,7 @@ function FrontendDetails({ event }: { event: FrontendErrorEventResponse }) {
 
 function BackendDetails({ event }: { event: BackendLogEventResponse }) {
   return (
-    <div className="grid gap-3 border-t border-border/70 bg-muted/10 px-4 py-4 sm:px-5 lg:grid-cols-2">
+    <div className={detailLayout}>
       <DetailSection title="Summary" icon={Server}>
         <DetailGrid>
           <Detail label="Severity" value={event.level} />
@@ -243,6 +227,12 @@ function BackendDetails({ event }: { event: BackendLogEventResponse }) {
         </DetailGrid>
       </DetailSection>
 
+      {event.traceback && (
+        <DetailSection title="Exception" icon={AlertCircle} wide>
+          <Trace label="Traceback" value={event.traceback} />
+        </DetailSection>
+      )}
+
       <DetailSection title="Runtime" icon={Code2}>
         <DetailGrid>
           <Detail
@@ -257,12 +247,6 @@ function BackendDetails({ event }: { event: BackendLogEventResponse }) {
           <Detail label="Function" value={event.function} />
         </DetailGrid>
       </DetailSection>
-
-      {event.traceback && (
-        <DetailSection title="Exception" icon={AlertCircle} wide>
-          <Trace label="Traceback" value={event.traceback} />
-        </DetailSection>
-      )}
 
       <DetailSection title="Context" icon={Braces}>
         <DetailGrid>
@@ -299,84 +283,68 @@ function EventCards({
   setExpanded: (value: string | null) => void;
   kind: "frontend" | "backend";
 }) {
+  const id = useId();
   return (
-    <div className="space-y-3">
+    <ul aria-label="Matching events" className="space-y-1">
       {events.map((event) => {
         const key = `${kind}-${event.db_id}`;
         const isExpanded = expanded === key;
-        const severity = getSeverityStyles(event.level);
-        const SeverityIcon = severity.Icon;
+        const detailsId = `${id}-${key}`;
 
         return (
-          <article
+          <li
             key={key}
             className={cn(
-              "overflow-hidden rounded-3xl border border-l-2 border-border/70 bg-card/80 shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-border hover:shadow-md",
-              severity.accent,
-              isExpanded && "border-border shadow-md ring-1 ring-border/40",
+              "min-w-0 rounded-xl border transition-colors",
+              isExpanded
+                ? "border-teal-500/35 bg-teal-500/5"
+                : "border-transparent hover:border-border/80 hover:bg-background/60",
             )}
           >
             <button
               type="button"
-              className="group flex w-full items-start gap-3 px-4 py-4 text-left transition-colors hover:bg-muted/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset sm:gap-4 sm:px-5"
+              className="grid w-full min-w-0 cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1.5 rounded-xl px-2.5 py-2.5 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-teal-500 sm:grid-cols-[6rem_minmax(0,1fr)_auto_1rem]"
               aria-expanded={isExpanded}
+              aria-controls={isExpanded ? detailsId : undefined}
               onClick={() => setExpanded(isExpanded ? null : key)}
             >
-              <span
-                className={cn(
-                  "flex h-9 w-9 shrink-0 items-center justify-center rounded-xl shadow-sm",
-                  severity.icon,
-                )}
-              >
-                <SeverityIcon className="h-4.5 w-4.5" aria-hidden="true" />
+              <span className="col-start-1 row-start-1">
+                <SeverityBadge level={event.level} />
               </span>
-              <span className="min-w-0 flex-1">
-                <span className="flex flex-wrap items-center gap-2">
-                  <SeverityBadge level={event.level} />
-                  <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                    {kind === "frontend" ? "Frontend" : "Backend"}
-                  </span>
+              <span className="col-start-1 row-start-2 min-w-0 sm:col-start-2 sm:row-start-1">
+                <span className="block text-sm leading-snug font-semibold wrap-anywhere">
+                  {event.message}
                 </span>
-                <span className="mt-1.5 flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-5">
-                  <span className="break-words text-sm font-semibold leading-5 text-foreground sm:text-[15px]">
-                    {event.message}
-                  </span>
-                  <time
-                    className="flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-muted-foreground"
-                    dateTime={event.timestamp}
-                  >
-                    <Clock3 className="h-3 w-3" aria-hidden="true" />
-                    {formatTimestamp(event.timestamp)}
-                  </time>
-                </span>
-                <span className="mt-2.5 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-                  <span className="inline-flex min-w-0 items-center gap-1.5 rounded-full bg-muted/60 px-2 py-1 font-mono font-medium">
-                    <MapPin className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    <span className="truncate">{event.location}</span>
-                  </span>
+                <span className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 font-mono text-[11px] wrap-anywhere text-muted-foreground">
+                  <span className="min-w-0">{event.location}</span>
                   {event.context && (
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-destructive/8 px-2 py-1 font-mono font-semibold text-destructive">
-                      <Braces className="h-3 w-3" aria-hidden="true" />
+                    <span className="min-w-0 rounded-md bg-muted/55 px-1.5 py-0.5">
                       {event.context}
                     </span>
                   )}
                 </span>
               </span>
-              <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-muted/60 text-muted-foreground transition-colors group-hover:bg-muted group-hover:text-foreground">
-                <ChevronDown
-                  className={cn(
-                    "h-4 w-4 transition-transform duration-200",
-                    isExpanded && "rotate-180",
-                  )}
-                  aria-hidden="true"
-                />
-              </span>
+              <time
+                className="col-start-1 row-start-3 inline-flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground tabular-nums sm:col-start-3 sm:row-start-1 sm:pt-0.5"
+                dateTime={event.timestamp}
+              >
+                <Clock3 className="size-3 shrink-0" aria-hidden="true" />
+                {formatTimestamp(event.timestamp)}
+              </time>
+              <ChevronDown
+                className={cn(
+                  "col-start-2 row-start-1 mt-0.5 size-4 transition-transform motion-reduce:transition-none sm:col-start-4",
+                  inspectionAccent,
+                  isExpanded && "rotate-180",
+                )}
+                aria-hidden="true"
+              />
             </button>
-            {isExpanded && event.details}
-          </article>
+            {isExpanded && <div id={detailsId}>{event.details}</div>}
+          </li>
         );
       })}
-    </div>
+    </ul>
   );
 }
 

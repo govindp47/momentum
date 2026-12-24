@@ -1,20 +1,21 @@
 import { useEffect, useState, type ComponentType, type ReactNode } from "react";
 import { Link, useRouterState } from "@tanstack/react-router";
 import {
+  Activity,
   BarChart3,
   CalendarDays,
   CircleDot,
+  Database,
   LayoutDashboard,
   ListChecks,
   LoaderCircle,
   LogOut,
   Map,
   Menu,
-  Moon,
   MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
-  Sun,
+  Route,
   Trophy,
   X,
 } from "lucide-react";
@@ -24,6 +25,7 @@ import {
   type ApplicationId,
 } from "@/components/application-identity";
 import { Button } from "@/components/ui/button";
+import userIcon from "@/assets/identities/user.webp";
 import { AppIcon } from "@/components/ui/app-icon";
 import {
   DropdownMenu,
@@ -42,12 +44,14 @@ import {
 } from "@/hooks/queries/use-auth";
 import { useMomentsBalance } from "@/hooks/queries/use-moments";
 import { MOMENTS_THEME } from "@/lib/moments-theme";
-import { ThemeProvider, useTheme } from "@/lib/theme";
+import { useSidebarPreference } from "@/lib/sidebar-preference";
+import { ThemeProvider } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
-export type SubApp = "ledger" | "stride" | "dashboard";
+export type SubApp =
+  Exclude<ApplicationId, "momentum"> | "dashboard" | "settings";
 
 type NavItem = {
   label: string;
@@ -56,7 +60,7 @@ type NavItem = {
 };
 
 type ApplicationNavItem = {
-  application: Extract<ApplicationId, "ledger" | "stride">;
+  application: Exclude<ApplicationId, "momentum">;
 };
 
 // ─── Sidebar application-level navigation (Level 1) ──────────────────────────
@@ -64,6 +68,7 @@ type ApplicationNavItem = {
 const appNavItems: ApplicationNavItem[] = [
   { application: "ledger" },
   { application: "stride" },
+  { application: "developer" },
 ];
 
 // ─── Sub-application navigation (Level 2) ────────────────────────────────────
@@ -83,23 +88,26 @@ const strideNavItems: NavItem[] = [
   { label: "Activity", to: "/stride/history", icon: CalendarDays },
 ];
 
+const developerNavItems: NavItem[] = [
+  { label: "Route Atlas", to: "/developer/atlas", icon: Route },
+  { label: "Data Vault", to: "/developer/vault", icon: Database },
+  { label: "Signal Desk", to: "/developer/events", icon: Activity },
+];
+
 const applicationHeaderNavItems: Record<ApplicationId, NavItem[]> = {
   momentum: [],
   ledger: ledgerNavItems,
   stride: strideNavItems,
-  developer: [],
+  developer: developerNavItems,
 };
 
-function userInitials(name: string, username: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length > 1) {
-    return `${parts[0]?.[0] ?? ""}${parts.at(-1)?.[0] ?? ""}`.toUpperCase();
-  }
-  const source = parts[0] || username;
-  return source.slice(0, 2).toUpperCase();
-}
-
-function UserMenu({ collapsed }: { collapsed: boolean }) {
+function UserMenu({
+  collapsed,
+  onNavigate,
+}: {
+  collapsed: boolean;
+  onNavigate: () => void;
+}) {
   const auth = useAuth();
   const logout = useLogout();
   const developerMode = useSetDeveloperMode();
@@ -107,7 +115,6 @@ function UserMenu({ collapsed }: { collapsed: boolean }) {
 
   if (!user) return null;
 
-  const initials = userInitials(user.name, user.username);
   const momentumTheme = APPLICATION_IDENTITIES.momentum.theme;
   const error = developerMode.error
     ? "Developer mode couldn't be updated."
@@ -118,14 +125,14 @@ function UserMenu({ collapsed }: { collapsed: boolean }) {
   const avatar = (
     <span
       className={cn(
-        "relative flex h-7 w-7 shrink-0 items-center justify-center rounded-xl border text-[12px] font-bold tracking-wide",
+        "relative flex h-7 w-7 shrink-0 items-center justify-center rounded-xl border",
         momentumTheme.surface,
         momentumTheme.border,
         momentumTheme.foreground,
         momentumTheme.glow,
       )}
     >
-      {initials}
+      <img src={userIcon} alt="" className="size-5" />
       <span
         className={cn(
           "absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full border border-sidebar",
@@ -138,13 +145,17 @@ function UserMenu({ collapsed }: { collapsed: boolean }) {
   return (
     <DropdownMenu>
       {collapsed ? (
-        <div
-          aria-label={user.name}
-          title={user.name}
-          className="flex h-9 w-9 items-center justify-center rounded-lg"
-        >
-          {avatar}
-        </div>
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={`Open menu for ${user.name}`}
+            title={user.name}
+            className="size-9 rounded-lg"
+          >
+            {avatar}
+          </Button>
+        </DropdownMenuTrigger>
       ) : (
         <div className="relative z-10 flex items-center gap-2.5">
           {avatar}
@@ -184,6 +195,12 @@ function UserMenu({ collapsed }: { collapsed: boolean }) {
             @{user.username}
           </span>
         </DropdownMenuLabel>
+
+        <DropdownMenuItem asChild className="py-2 mt-2 rounded-2xl text-sm font-semibold">
+          <Link to="/settings" onClick={onNavigate}>
+            <AppIcon name="settings" className="size-5" /> Settings
+          </Link>
+        </DropdownMenuItem>
 
         {auth.developerAuthorized && (
           <>
@@ -242,37 +259,6 @@ function UserMenu({ collapsed }: { collapsed: boolean }) {
   );
 }
 
-// ─── Theme toggle ─────────────────────────────────────────────────────────────
-
-function ThemeToggleButton({ application }: { application: ApplicationId }) {
-  const { theme, toggleTheme } = useTheme();
-  const applicationTheme = APPLICATION_IDENTITIES[application].theme;
-
-  return (
-    <Button
-      variant="ghost"
-      size="icon"
-      aria-label={
-        theme === "dark" ? "Switch to light mode" : "Switch to dark mode"
-      }
-      onClick={toggleTheme}
-      className={cn(
-        "h-10 w-10 rounded-full border transition-[color,background-color,border-color,filter] hover:brightness-110",
-        applicationTheme.surface,
-        applicationTheme.border,
-        applicationTheme.foreground,
-        applicationTheme.glow,
-      )}
-    >
-      {theme === "dark" ? (
-        <Sun className="h-4 w-4" />
-      ) : (
-        <Moon className="h-4 w-4" />
-      )}
-    </Button>
-  );
-}
-
 function MomentsBalanceLink({ active }: { active: boolean }) {
   const balance = useMomentsBalance();
   const amount = balance.data?.balance;
@@ -314,11 +300,9 @@ function MomentsBalanceLink({ active }: { active: boolean }) {
 
 function ApplicationHeader({
   application,
-  pageNavigation,
   pageActions,
 }: {
   application: ApplicationId;
-  pageNavigation?: ReactNode;
   pageActions?: ReactNode;
 }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
@@ -343,7 +327,13 @@ function ApplicationHeader({
         identity.theme.border,
       )}
     >
-      <div className="grid min-h-14 grid-cols-[minmax(min(7rem,20%),1fr)_minmax(0,max-content)_minmax(max-content,1fr)] items-center gap-2 px-2 sm:gap-4 sm:px-4">
+      <div
+        className={cn(
+          "grid min-h-14 grid-cols-[minmax(min(7rem,20%),1fr)_minmax(0,max-content)_minmax(max-content,1fr)] items-center gap-2 px-2 sm:gap-4 sm:px-4",
+          application === "developer" &&
+            "max-lg:grid-cols-[minmax(0,1fr)_auto] max-lg:gap-y-1 max-lg:py-2",
+        )}
+      >
         {/* ── Left: Application identity ─────────────────────────────── */}
         <div className="@container/identity flex min-w-0 items-center gap-3">
           {/* Application icon */}
@@ -376,63 +366,68 @@ function ApplicationHeader({
 
         {/* ── Center: Application navigation ─────────────────────────── */}
         <nav
-          className="momentum-subapp-nav flex min-w-0 items-center gap-1.5 overflow-x-auto [scrollbar-width:none]"
+          className={cn(
+            "momentum-subapp-nav flex min-w-0 items-center gap-1.5 overflow-x-auto [scrollbar-width:none]",
+            application === "developer" &&
+              "max-lg:col-span-2 max-lg:row-start-2",
+          )}
           aria-label={`${identity.label} navigation`}
         >
-          {pageNavigation ??
-            navItems.map(({ label, to, icon: Icon }) => {
-              const active = isActive(to);
+          {navItems.map(({ label, to, icon: Icon }) => {
+            const active = isActive(to);
 
-              return (
-                <Link
-                  key={to}
-                  to={to as "/"}
-                  aria-current={active ? "page" : undefined}
+            return (
+              <Link
+                key={to}
+                to={to as "/"}
+                aria-current={active ? "page" : undefined}
+                className={cn(
+                  "group relative flex h-7 shrink-0 items-center gap-1.5 rounded-2xl border px-2.5 text-xs font-medium transition-all duration-150 sm:px-3 sm:text-sm",
+                  application === "developer" &&
+                    "max-[360px]:min-w-0 max-[360px]:flex-1 max-[360px]:justify-center max-[360px]:px-1 max-[360px]:text-[11px]",
+                  active
+                    ? [
+                        identity.theme.surface,
+                        identity.theme.border,
+                        identity.theme.foreground,
+                        identity.theme.glow,
+                      ]
+                    : [
+                        "border-transparent text-muted-foreground",
+                        identity.theme.hover,
+                      ],
+                )}
+              >
+                <Icon
+                  size={14}
                   className={cn(
-                    "group relative flex h-7 shrink-0 items-center gap-1.5 rounded-2xl border px-2.5 text-xs font-medium transition-all duration-150 sm:px-3 sm:text-sm",
+                    "shrink-0 transition-colors",
+                    application === "developer" && "max-[360px]:hidden",
                     active
-                      ? [
-                          identity.theme.surface,
-                          identity.theme.border,
-                          identity.theme.foreground,
-                          identity.theme.glow,
-                        ]
-                      : [
-                          "border-transparent text-muted-foreground",
-                          identity.theme.hover,
-                        ],
+                      ? identity.theme.foreground
+                      : "text-muted-foreground group-hover:text-current",
                   )}
-                >
-                  <Icon
-                    size={14}
+                />
+
+                <span>{label}</span>
+
+                {active && (
+                  <span
                     className={cn(
-                      "shrink-0 transition-colors",
-                      active
-                        ? identity.theme.foreground
-                        : "text-muted-foreground group-hover:text-current",
+                      "absolute inset-x-3 -bottom-0.5 h-0.5 rounded-full",
+                      identity.theme.dot,
                     )}
                   />
-
-                  <span>{label}</span>
-
-                  {active && (
-                    <span
-                      className={cn(
-                        "absolute inset-x-3 -bottom-0.5 h-0.5 rounded-full",
-                        identity.theme.dot,
-                      )}
-                    />
-                  )}
-                </Link>
-              );
-            })}
+                )}
+              </Link>
+            );
+          })}
         </nav>
 
         {/* ── Right: Application actions ─────────────────────────────── */}
         <div className="flex items-center justify-end gap-1.5">
           {pageActions}
           <MomentsBalanceLink active={pathname === "/moments"} />
-          <ThemeToggleButton application={application} />
         </div>
       </div>
     </header>
@@ -444,49 +439,29 @@ function ApplicationHeader({
 function AppShellInner({
   children,
   subApp = "dashboard",
-  pageNavigation,
   pageActions,
 }: {
   children: ReactNode;
   subApp?: SubApp;
-  pageNavigation?: ReactNode;
   pageActions?: ReactNode;
 }) {
   const auth = useAuth();
   const [mobileMenu, setMobileMenu] = useState(false);
 
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
-    if (typeof window === "undefined") {
-      return false;
-    }
-
-    return localStorage.getItem("momentum.sidebar.collapsed") === "true";
-  });
-
   useEffect(() => {
-    localStorage.setItem(
-      "momentum.sidebar.collapsed",
-      String(sidebarCollapsed),
-    );
-  }, [sidebarCollapsed]);
+    if (!mobileMenu) return;
+    const desktop = window.matchMedia("(min-width: 48rem)");
+    const closeMenu = () => setMobileMenu(false);
+    desktop.addEventListener("change", closeMenu);
+    return () => desktop.removeEventListener("change", closeMenu);
+  }, [mobileMenu]);
 
+  const { collapsed: sidebarCollapsed, setCollapsed } = useSidebarPreference();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const isDeveloperRoute = pathname.startsWith("/developer");
-  const headerApplication: ApplicationId = isDeveloperRoute
-    ? "developer"
-    : subApp === "ledger" || subApp === "stride"
-      ? subApp
-      : "momentum";
-
-  // Determine which app is "active" in the sidebar for highlighting
-  const activeSidebarTo = (to: string) => {
-    if (to === "/ledger/today") return pathname.startsWith("/ledger");
-    if (to === "/stride/today") return pathname.startsWith("/stride");
-    if (to === "/developer/events") return pathname.startsWith("/developer");
-    return false;
-  };
-
-  const developerEventsActive = activeSidebarTo("/developer/events");
+  const headerApplication =
+    subApp === "dashboard" || subApp === "settings" ? "momentum" : subApp;
+  const compact = sidebarCollapsed && !mobileMenu;
+  const canUseDeveloper = auth.developerAuthorized && auth.developerModeEnabled;
 
   return (
     <div className="flex min-h-screen bg-background text-foreground">
@@ -494,24 +469,25 @@ function AppShellInner({
       <aside
         className={`fixed inset-y-0 left-0 z-40 flex flex-col overflow-hidden rounded-r-4xl border-y border-r border-sidebar-border bg-sidebar shadow-md transition-[width,transform] duration-[250ms] ease-out will-change-[width,transform] md:translate-x-0 ${
           mobileMenu ? "translate-x-0" : "-translate-x-full md:translate-x-0"
-        } ${sidebarCollapsed ? "w-14" : "w-56"}`}
+        } ${compact ? "w-14" : "w-56"}`}
       >
         {/* Brand + collapse button */}
         <div
           className={`relative flex h-16 shrink-0 items-center border-b border-sidebar-border bg-sidebar shadow-sm transition-[padding] duration-[250ms] ease-out ${
-            sidebarCollapsed ? "justify-center px-2" : "px-3"
+            compact ? "justify-center px-2" : "px-3"
           }`}
         >
           <Button
             variant="ghost"
             size="icon"
             className={`group absolute left-2 flex h-10 w-10 shrink-0 items-center justify-center rounded-3xl p-0 transition-[opacity,transform] duration-200 ease-out ${
-              sidebarCollapsed
+              compact
                 ? "scale-100 opacity-100"
                 : "pointer-events-none scale-90 opacity-0"
             }`}
+            inert={!compact}
             aria-label="Expand sidebar"
-            onClick={() => setSidebarCollapsed(false)}
+            onClick={() => setCollapsed(false)}
           >
             <ApplicationIcon
               application="momentum"
@@ -527,8 +503,9 @@ function AppShellInner({
           </Button>
 
           <div
+            inert={compact}
             className={`flex min-w-0 flex-1 items-center transition-[opacity,transform] duration-200 ease-out ${
-              sidebarCollapsed
+              compact
                 ? "pointer-events-none -translate-x-2 opacity-0"
                 : "translate-x-0 opacity-100"
             }`}
@@ -558,12 +535,12 @@ function AppShellInner({
               variant="ghost"
               size="icon"
               className={cn(
-                "ml-2 h-9 w-9 shrink-0 rounded-3xl bg-transparent transition-[color,background-color] duration-200",
+                "ml-2 hidden h-9 w-9 shrink-0 rounded-3xl bg-transparent md:inline-flex transition-[color,background-color] duration-200",
                 APPLICATION_IDENTITIES.momentum.theme.foreground,
                 APPLICATION_IDENTITIES.momentum.theme.hover,
               )}
               aria-label="Collapse sidebar"
-              onClick={() => setSidebarCollapsed(true)}
+              onClick={() => setCollapsed(true)}
             >
               <PanelLeftClose className="h-[17px] w-[17px]" />
             </Button>
@@ -587,9 +564,9 @@ function AppShellInner({
         >
           <div className="mb-2 h-4 px-2">
             <span
-              aria-hidden={sidebarCollapsed}
+              aria-hidden={compact}
               className={`block text-[10px] font-bold uppercase tracking-[0.12em] text-muted-foreground/60 transition-[opacity,transform] duration-150 ease-out ${
-                sidebarCollapsed
+                compact
                   ? "-translate-x-1 opacity-0"
                   : "translate-x-0 opacity-100"
               }`}
@@ -598,206 +575,128 @@ function AppShellInner({
             </span>
           </div>
 
-          <div className="space-y-1.5">
-            {appNavItems.map(({ application }) => {
-              const identity = APPLICATION_IDENTITIES[application];
-              const { label, route: to } = identity;
-              const active = activeSidebarTo(to);
+          <div className="flex flex-1 flex-col gap-1.5">
+            {appNavItems
+              .filter(
+                ({ application }) =>
+                  application !== "developer" || canUseDeveloper,
+              )
+              .map(({ application }) => {
+                const identity = APPLICATION_IDENTITIES[application];
+                const { label, route: to } = identity;
+                const active = pathname.startsWith(`/${application}/`);
 
-              return (
-                <Link
-                  key={to}
-                  to={to as "/"}
-                  onClick={() => setMobileMenu(false)}
-                  title={sidebarCollapsed ? label : undefined}
-                  aria-label={sidebarCollapsed ? label : undefined}
-                  aria-current={active ? "page" : undefined}
-                  className={cn(
-                    "group relative flex h-10 items-center overflow-hidden rounded-2xl border transition-[gap,padding,background-color,border-color,color,box-shadow,filter] duration-[250ms] ease-out",
-                    sidebarCollapsed ? "justify-center" : "gap-2.5 px-2.5",
-                    active
-                      ? [
-                          identity.theme.surface,
-                          identity.theme.border,
-                          identity.theme.foreground,
-                          identity.theme.glow,
-                        ]
-                      : [
-                          "border-transparent text-muted-foreground",
-                          identity.theme.hover,
-                        ],
-                  )}
-                >
-                  {active && (
-                    <>
-                      <span
-                        className={cn(
-                          "absolute inset-y-2 left-0 w-0.5 rounded-full",
-                          identity.theme.dot,
-                          identity.theme.glow,
-                        )}
-                      />
-                      <span
-                        className={cn(
-                          "absolute inset-0 bg-gradient-to-r opacity-40",
-                          identity.theme.gradient,
-                        )}
-                      />
-                    </>
-                  )}
-
-                  <ApplicationIcon
-                    application={application}
-                    size="xs"
-                    className={`relative z-10 transition-all duration-200 group-hover:scale-105 ${
-                      active
-                        ? "opacity-100"
-                        : "opacity-75 group-hover:opacity-100"
-                    }`}
-                  />
-
-                  <span
-                    aria-hidden={sidebarCollapsed}
-                    className={`relative z-10 flex min-w-0 flex-1 items-center justify-between overflow-hidden whitespace-nowrap transition-[max-width,opacity,transform] duration-200 ease-out ${
-                      sidebarCollapsed
-                        ? "max-w-0 -translate-x-1 opacity-0"
-                        : "max-w-40 translate-x-0 opacity-100"
-                    }`}
+                return (
+                  <div
+                    key={to}
+                    className={
+                      application === "developer"
+                        ? "mt-auto border-t border-sidebar-border pt-4"
+                        : undefined
+                    }
                   >
-                    <span
-                      className={`truncate text-[13px] ${
-                        active ? "font-semibold" : "font-medium"
-                      }`}
-                    >
-                      {label}
-                    </span>
-
-                    {active && (
-                      <span
-                        className={cn(
-                          "ml-2 h-1.5 w-1.5 shrink-0 rounded-full",
-                          identity.theme.dot,
-                          identity.theme.glow,
-                        )}
-                      />
+                    {application === "developer" && (
+                      <div className="mb-2 h-4 px-2">
+                        <span
+                          aria-hidden={compact}
+                          className={`block text-[10px] font-bold uppercase tracking-[0.12em] text-muted-foreground/60 transition-[opacity,transform] duration-150 ease-out ${
+                            compact
+                              ? "-translate-x-1 opacity-0"
+                              : "translate-x-0 opacity-100"
+                          }`}
+                        >
+                          Developer
+                        </span>
+                      </div>
                     )}
-                  </span>
-                </Link>
-              );
-            })}
+                    <Link
+                      to={to as "/"}
+                      onClick={() => setMobileMenu(false)}
+                      title={compact ? label : undefined}
+                      aria-label={compact ? label : undefined}
+                      aria-current={active ? "page" : undefined}
+                      className={cn(
+                        "group relative flex h-10 items-center overflow-hidden rounded-2xl border transition-[gap,padding,background-color,border-color,color,box-shadow,filter] duration-[250ms] ease-out",
+                        compact ? "justify-center" : "gap-2.5 px-2.5",
+                        active
+                          ? [
+                              identity.theme.surface,
+                              identity.theme.border,
+                              identity.theme.foreground,
+                              identity.theme.glow,
+                            ]
+                          : [
+                              "border-transparent text-muted-foreground",
+                              identity.theme.hover,
+                            ],
+                      )}
+                    >
+                      {active && (
+                        <>
+                          <span
+                            className={cn(
+                              "absolute inset-y-2 left-0 w-0.5 rounded-full",
+                              identity.theme.dot,
+                              identity.theme.glow,
+                            )}
+                          />
+                          <span
+                            className={cn(
+                              "absolute inset-0 bg-gradient-to-r opacity-40",
+                              identity.theme.gradient,
+                            )}
+                          />
+                        </>
+                      )}
+
+                      <ApplicationIcon
+                        application={application}
+                        size="xs"
+                        className={`relative z-10 transition-all duration-200 group-hover:scale-105 ${
+                          active
+                            ? "opacity-100"
+                            : "opacity-75 group-hover:opacity-100"
+                        }`}
+                      />
+
+                      <span
+                        aria-hidden={compact}
+                        className={`relative z-10 flex min-w-0 flex-1 items-center justify-between overflow-hidden whitespace-nowrap transition-[max-width,opacity,transform] duration-200 ease-out ${
+                          compact
+                            ? "max-w-0 -translate-x-1 opacity-0"
+                            : "max-w-40 translate-x-0 opacity-100"
+                        }`}
+                      >
+                        <span
+                          className={`truncate text-[13px] ${
+                            active ? "font-semibold" : "font-medium"
+                          }`}
+                        >
+                          {label}
+                        </span>
+
+                        {active && (
+                          <span
+                            className={cn(
+                              "ml-2 h-1.5 w-1.5 shrink-0 rounded-full",
+                              identity.theme.dot,
+                              identity.theme.glow,
+                            )}
+                          />
+                        )}
+                      </span>
+                    </Link>
+                  </div>
+                );
+              })}
           </div>
-
-          {auth.developerAuthorized && auth.developerModeEnabled && (
-            <div className="mt-auto border-t border-sidebar-border pt-4">
-              <div className="mb-2 h-4 px-2">
-                <span
-                  aria-hidden={sidebarCollapsed}
-                  className={`block text-[10px] font-bold uppercase tracking-[0.12em] text-muted-foreground/60 transition-[opacity,transform] duration-150 ease-out ${
-                    sidebarCollapsed
-                      ? "-translate-x-1 opacity-0"
-                      : "translate-x-0 opacity-100"
-                  }`}
-                >
-                  Developer
-                </span>
-              </div>
-
-              <Link
-                to="/developer/events"
-                onClick={() => setMobileMenu(false)}
-                title={
-                  sidebarCollapsed
-                    ? APPLICATION_IDENTITIES.developer.label
-                    : undefined
-                }
-                aria-label={
-                  sidebarCollapsed
-                    ? APPLICATION_IDENTITIES.developer.label
-                    : undefined
-                }
-                aria-current={developerEventsActive ? "page" : undefined}
-                className={cn(
-                  "group relative flex h-10 items-center overflow-hidden rounded-2xl border transition-[gap,padding,background-color,border-color,color,box-shadow,filter] duration-[250ms] ease-out",
-                  sidebarCollapsed ? "justify-center" : "gap-2.5 px-2.5",
-                  developerEventsActive
-                    ? [
-                        APPLICATION_IDENTITIES.developer.theme.surface,
-                        APPLICATION_IDENTITIES.developer.theme.border,
-                        APPLICATION_IDENTITIES.developer.theme.foreground,
-                        APPLICATION_IDENTITIES.developer.theme.glow,
-                      ]
-                    : [
-                        "border-transparent text-muted-foreground",
-                        APPLICATION_IDENTITIES.developer.theme.hover,
-                      ],
-                )}
-              >
-                {developerEventsActive && (
-                  <>
-                    <span
-                      className={cn(
-                        "absolute inset-y-2 left-0 w-0.5 rounded-full",
-                        APPLICATION_IDENTITIES.developer.theme.dot,
-                        APPLICATION_IDENTITIES.developer.theme.glow,
-                      )}
-                    />
-                    <span
-                      className={cn(
-                        "absolute inset-0 bg-gradient-to-r opacity-40",
-                        APPLICATION_IDENTITIES.developer.theme.gradient,
-                      )}
-                    />
-                  </>
-                )}
-
-                <ApplicationIcon
-                  application="developer"
-                  size="xs"
-                  className={`relative z-10 transition-all duration-200 group-hover:scale-105 ${
-                    developerEventsActive
-                      ? "opacity-100"
-                      : "opacity-75 group-hover:opacity-100"
-                  }`}
-                />
-
-                <span
-                  aria-hidden={sidebarCollapsed}
-                  className={`relative z-10 flex min-w-0 flex-1 items-center justify-between overflow-hidden whitespace-nowrap transition-[max-width,opacity,transform] duration-200 ease-out ${
-                    sidebarCollapsed
-                      ? "max-w-0 -translate-x-1 opacity-0"
-                      : "max-w-40 translate-x-0 opacity-100"
-                  }`}
-                >
-                  <span
-                    className={`truncate text-[13px] ${
-                      developerEventsActive ? "font-semibold" : "font-medium"
-                    }`}
-                  >
-                    {APPLICATION_IDENTITIES.developer.label}
-                  </span>
-
-                  {developerEventsActive && (
-                    <span
-                      className={cn(
-                        "ml-2 h-1.5 w-1.5 shrink-0 rounded-full",
-                        APPLICATION_IDENTITIES.developer.theme.dot,
-                        APPLICATION_IDENTITIES.developer.theme.glow,
-                      )}
-                    />
-                  )}
-                </span>
-              </Link>
-            </div>
-          )}
         </nav>
 
         <div
           className={cn(
             "group relative overflow-hidden rounded-lg border border-sidebar-border bg-sidebar-accent/30 shadow-lg",
             APPLICATION_IDENTITIES.momentum.theme.hover,
-            sidebarCollapsed
-              ? "flex h-12 items-center justify-center"
-              : "px-3 py-2",
+            compact ? "flex h-12 items-center justify-center" : "px-3 py-2",
           )}
         >
           <div
@@ -806,7 +705,10 @@ function AppShellInner({
               APPLICATION_IDENTITIES.momentum.theme.gradient,
             )}
           />
-          <UserMenu collapsed={sidebarCollapsed} />
+          <UserMenu
+            collapsed={compact}
+            onNavigate={() => setMobileMenu(false)}
+          />
         </div>
       </aside>
 
@@ -840,12 +742,16 @@ function AppShellInner({
 
         <ApplicationHeader
           application={headerApplication}
-          pageNavigation={pageNavigation}
           pageActions={pageActions}
         />
 
         {/* Page content */}
-        <div className="min-h-[calc(100vh-4rem)] bg-dot-pattern p-4 md:p-6">
+        <div
+          className={cn(
+            "min-h-[calc(100vh-4rem)] p-4 md:p-6",
+            subApp !== "settings" && "bg-dot-pattern",
+          )}
+        >
           {children}
         </div>
       </main>
@@ -858,8 +764,6 @@ function AppShellInner({
 export function AppShell(props: {
   children: ReactNode;
   subApp?: SubApp;
-  /** Navigation rendered in the centered portion of the application header. */
-  pageNavigation?: ReactNode;
   /** Actions rendered in the right side of the sub-application header. */
   pageActions?: ReactNode;
 }) {
@@ -867,7 +771,6 @@ export function AppShell(props: {
     <ThemeProvider>
       <AppShellInner
         subApp={props.subApp ?? "dashboard"}
-        pageNavigation={props.pageNavigation}
         pageActions={props.pageActions}
       >
         {props.children}

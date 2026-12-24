@@ -66,6 +66,39 @@ class AuthRepository:
         ).fetchone()
         return _user_from_row(row) if row is not None else None
 
+    def update_name(self, user_id: int, name: str, now: datetime) -> User:
+        self._connection.execute(
+            "UPDATE auth_users SET name = ?, updated_at = ? WHERE id = ?",
+            (name, now.isoformat(), user_id),
+        )
+        user = self.get_user(user_id)
+        if user is None:
+            raise RuntimeError("Updated owner could not be loaded.")
+        return user
+
+    def update_password(
+        self,
+        *,
+        user_id: int,
+        session_id: int,
+        previous_hash: str,
+        password_hash: str,
+        now: datetime,
+    ) -> bool:
+        cursor = self._connection.execute(
+            """
+            UPDATE auth_users SET password_hash = ?, updated_at = ?
+            WHERE id = ? AND password_hash = ?
+              AND EXISTS (
+                  SELECT 1 FROM auth_sessions
+                  WHERE id = ? AND user_id = auth_users.id
+                    AND revoked_at IS NULL AND expires_at > ?
+              )
+            """,
+            (password_hash, now.isoformat(), user_id, previous_hash, session_id, now.isoformat()),
+        )
+        return cursor.rowcount == 1
+
     def create_session(
         self,
         *,
@@ -121,6 +154,15 @@ class AuthRepository:
             WHERE session_token_hash = ? AND revoked_at IS NULL
             """,
             (now.isoformat(), token_hash),
+        )
+
+    def revoke_other_sessions(self, user_id: int, session_id: int, now: datetime) -> None:
+        self._connection.execute(
+            """
+            UPDATE auth_sessions SET revoked_at = ?, developer_mode = 0
+            WHERE user_id = ? AND id != ? AND revoked_at IS NULL
+            """,
+            (now.isoformat(), user_id, session_id),
         )
 
     def set_developer_mode(self, session_id: int, enabled: bool) -> None:

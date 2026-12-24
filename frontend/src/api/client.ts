@@ -51,6 +51,7 @@ async function request<T>(
   options: {
     suppressTelemetry?: boolean;
     headers?: Record<string, string>;
+    responseType?: "blob";
   } = {},
 ): Promise<T> {
   const url = `${API_BASE_URL}${path}`;
@@ -131,10 +132,17 @@ async function request<T>(
 
   let data: unknown;
   try {
-    data = await response.json();
+    data =
+      options.responseType === "blob"
+        ? await response.blob()
+        : await response.json();
   } catch (err) {
     const message = err instanceof Error ? err.message : "Invalid JSON";
-    const apiError = new ApiError(`Failed to parse response: ${message}`, -1);
+    const action = options.responseType === "blob" ? "read" : "parse";
+    const apiError = new ApiError(
+      `Failed to ${action} response: ${message}`,
+      -1,
+    );
 
     // Parse failures are always unexpected.
     if (!options.suppressTelemetry) {
@@ -158,6 +166,9 @@ async function request<T>(
 export const apiClient = {
   get<T>(path: string, options?: { suppressTelemetry?: boolean }): Promise<T> {
     return request<T>("GET", path, undefined, options);
+  },
+  getBlob(path: string): Promise<Blob> {
+    return request<Blob>("GET", path, undefined, { responseType: "blob" });
   },
   post<T>(
     path: string,

@@ -13,7 +13,9 @@ from argon2.exceptions import VerifyMismatchError
 from argon2.low_level import Type
 
 from momentum.auth.domain.errors import (
+    AuthenticationSessionRequired,
     DeveloperAuthorizationRequired,
+    InvalidAuthenticationInput,
     InvalidCredentials,
     OwnerAlreadyExists,
 )
@@ -116,14 +118,19 @@ class AuthenticationService:
         raw_token = self._token_factory()
         with self._transaction():
             self._repository.delete_inactive_sessions(now)
+            # Recheck under the write lock so a concurrent password change
+            # cannot be followed by a new session using the previous password.
+            latest = self._repository.get_owner_by_username(normalized_username)
+            if latest is None or latest.password_hash != password_hash:
+                raise InvalidCredentials("Invalid username or password.")
             session = self._repository.create_session(
-                user_id=credential.user.id,
+                user_id=latest.user.id,
                 token_hash=_hash_token(raw_token),
                 now=now,
                 expires_at=now + self._session_lifetime,
             )
         return LoginResult(
-            current_session=CurrentSession(user=credential.user, session=session),
+            current_session=CurrentSession(user=latest.user, session=session),
             raw_token=raw_token,
         )
 
@@ -147,6 +154,43 @@ class AuthenticationService:
             return
         with self._transaction():
             self._repository.revoke_session(_hash_token(raw_token), self._clock())
+
+    def update_profile(self, current: CurrentSession, *, name: str) -> User:
+        normalized = validate_name(name)
+        with self._transaction():
+            return self._repository.update_name(current.user.id, normalized, self._clock())
+
+    def change_password(
+        self, current: CurrentSession, *, current_password: str, new_password: str
+    ) -> None:
+        validate_password(new_password)
+        credential = self._repository.get_owner_by_username(current.user.username)
+        if (
+            credential is None
+            or len(current_password) > MAX_PASSWORD_LENGTH
+            or not self._password_matches(credential.password_hash, current_password)
+        ):
+            raise InvalidCredentials("Current password is incorrect.")
+        if new_password == current_password:
+            raise InvalidAuthenticationInput("Choose a different password.")
+
+        password_hash = self._password_hasher.hash(new_password)
+        with self._transaction():
+            now = self._clock()
+            updated = self._repository.update_password(
+                user_id=current.user.id,
+                session_id=current.session.id,
+                previous_hash=credential.password_hash,
+                password_hash=password_hash,
+                now=now,
+            )
+            if not updated:
+                session = self._repository.get_active_session_by_id(current.session.id)
+                if session is None or session.expires_at <= now:
+                    raise AuthenticationSessionRequired("Authentication required.")
+                raise InvalidCredentials("Current password is incorrect.")
+
+            self._repository.revoke_other_sessions(current.user.id, current.session.id, now)
 
     def is_developer_authorized(self, user: User) -> bool:
         return normalize_username(user.username) in self._developer_usernames

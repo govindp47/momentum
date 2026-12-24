@@ -1,0 +1,420 @@
+.schema-map {
+  --map-ink: var(--color-teal-800);
+  --map-paper: color-mix(
+    in oklch,
+    var(--background) 91%,
+    var(--color-teal-100)
+  );
+  --map-line: color-mix(in oklch, var(--color-teal-700) 26%, var(--border));
+  --map-grid: color-mix(in oklch, var(--color-teal-800) 24%, transparent);
+  --map-context: color-mix(
+    in oklch,
+    var(--color-teal-800) 43%,
+    var(--map-paper)
+  );
+  --map-outgoing: var(--color-teal-700);
+  --map-incoming: var(--color-violet-600);
+  --map-primary-key: var(--color-amber-800);
+  --map-foreign-key: var(--color-violet-700);
+  --map-focus: var(--color-teal-600);
+}
+
+.dark .schema-map {
+  --map-ink: var(--color-teal-200);
+  --map-paper: color-mix(
+    in oklch,
+    var(--background) 90%,
+    var(--color-teal-950)
+  );
+  --map-line: color-mix(in oklch, var(--color-teal-600) 25%, var(--border));
+  --map-grid: color-mix(in oklch, var(--color-teal-300) 25%, transparent);
+  --map-context: color-mix(
+    in oklch,
+    var(--color-teal-300) 48%,
+    var(--map-paper)
+  );
+  --map-outgoing: var(--color-teal-300);
+  --map-incoming: var(--color-violet-400);
+  --map-primary-key: var(--color-amber-300);
+  --map-foreign-key: var(--color-violet-300);
+  --map-focus: var(--color-teal-400);
+}
+
+.schema-stage {
+  position: relative;
+  isolation: isolate;
+  border-block: 1px solid var(--map-line);
+  background: var(--map-paper);
+}
+
+.schema-viewport {
+  position: relative;
+  height: clamp(26rem, calc(100svh - 26rem), 43rem);
+  overflow: clip;
+  touch-action: none;
+  cursor: grab;
+  background: radial-gradient(
+    ellipse at 51% 48%,
+    color-mix(in oklch, var(--map-paper) 93%, var(--map-focus)),
+    transparent 76%
+  );
+}
+
+.schema-viewport:focus-visible {
+  outline: 2px solid var(--map-focus);
+  outline-offset: -3px;
+  z-index: 1;
+}
+
+.schema-viewport-dragging,
+.schema-viewport-dragging .schema-node {
+  cursor: grabbing;
+}
+
+.schema-grid,
+.schema-axis,
+.schema-world,
+.schema-wires {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.schema-grid {
+  background-image: radial-gradient(
+    circle at 0.75px 0.75px,
+    var(--map-grid) 0.75px,
+    transparent 1px
+  );
+}
+
+.schema-axis {
+  inset: 15px;
+  border: 1px solid color-mix(in oklch, var(--map-line) 48%, transparent);
+  border-radius: 9px;
+  mask-image: radial-gradient(ellipse at center, transparent 66%, black 100%);
+}
+
+.schema-world {
+  inset: 0 auto auto 0;
+  transform-origin: 0 0;
+  user-select: none;
+  will-change: transform;
+}
+
+.schema-wires {
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+}
+
+.schema-wire {
+  fill: none;
+  stroke: var(--wire-color);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.schema-wire--context,
+.schema-port--context {
+  --wire-color: var(--map-context);
+}
+
+.schema-wire--context {
+  stroke-width: 1.4;
+}
+
+.schema-wire--outgoing,
+.schema-port--outgoing {
+  --wire-color: var(--map-outgoing);
+}
+
+.schema-wire--incoming,
+.schema-port--incoming {
+  --wire-color: var(--map-incoming);
+}
+
+.schema-ports {
+  z-index: 3;
+}
+
+.schema-port {
+  fill: var(--card);
+  stroke: var(--wire-color);
+  stroke-width: 1.5;
+}
+
+.schema-port-source {
+  fill: var(--wire-color);
+}
+
+.schema-node {
+  position: absolute;
+  inset: 0 auto auto 0;
+  display: flex;
+  flex-direction: column;
+  pointer-events: auto;
+  cursor: pointer;
+  overflow: hidden;
+  border: 1px solid var(--map-line);
+  border-radius: 15px;
+  background: var(--card);
+  box-shadow: 0 5px 16px color-mix(in oklch, var(--foreground) 8%, transparent);
+  color: var(--foreground);
+  text-align: start;
+  transition:
+    border-color 180ms ease,
+    box-shadow 180ms ease,
+    opacity 180ms ease;
+}
+
+.schema-node[data-related="false"] {
+  opacity: 0.8;
+}
+
+.schema-node:hover,
+.schema-node:focus-visible {
+  border-color: var(--map-focus);
+  opacity: 1;
+}
+
+.schema-node:focus-visible {
+  outline: 2px solid var(--map-focus);
+  outline-offset: 4px;
+  z-index: 2;
+}
+
+.schema-node[aria-pressed="true"] {
+  z-index: 1;
+  border-color: var(--map-focus);
+  box-shadow:
+    0 0 0 4px color-mix(in oklch, var(--map-focus) 16%, transparent),
+    0 10px 30px color-mix(in oklch, var(--map-ink) 18%, transparent);
+}
+
+.schema-node-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  margin: -1px -1px 0;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--map-line);
+  background: color-mix(in oklch, var(--card) 83%, var(--map-paper));
+}
+
+.schema-node[aria-pressed="true"] .schema-node-header {
+  background: color-mix(in oklch, var(--card) 91%, var(--map-focus));
+}
+
+.schema-node-icon {
+  display: grid;
+  width: 35px;
+  height: 35px;
+  flex: none;
+  place-items: center;
+  border: 1px solid var(--map-line);
+  border-radius: 10px;
+  background: color-mix(in oklch, var(--card) 90%, var(--map-focus));
+  color: var(--map-ink);
+}
+
+.schema-node-name {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font: 700 13.5px/1.25 var(--font-mono);
+  letter-spacing: -0.025em;
+}
+
+.schema-node-meta {
+  display: flex;
+  gap: 10px;
+  margin-top: 5px;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  line-height: 1.25;
+}
+
+.schema-node-meta > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.schema-node-focus {
+  flex: none;
+  align-self: flex-start;
+  margin-top: 13px;
+  color: var(--map-ink);
+}
+
+.schema-field {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  padding: 0 12px;
+  border-bottom: 1px solid color-mix(in oklch, var(--border) 72%, transparent);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.schema-field:last-child {
+  border-bottom: 0;
+}
+
+.schema-field-badges {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+}
+
+.schema-field-badges abbr {
+  min-width: 24px;
+  padding: 3px 4px;
+  border-radius: 4px;
+  background: color-mix(in oklch, currentColor 10%, transparent);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  text-align: center;
+  text-decoration: none;
+}
+
+.schema-pk {
+  color: var(--map-primary-key);
+}
+.schema-fk {
+  color: var(--map-foreign-key);
+}
+.schema-ref {
+  color: var(--map-ink);
+}
+
+.schema-field-name,
+.schema-field-type {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.schema-field-name {
+  flex: 1;
+  font-weight: 600;
+}
+
+.schema-field-type,
+.schema-keyless {
+  color: var(--muted-foreground);
+}
+
+.schema-field-type {
+  max-width: 40%;
+  font-size: 10.5px;
+}
+
+.schema-controls,
+.schema-overview {
+  position: absolute;
+  bottom: 14px;
+  z-index: 4;
+  border: 1px solid var(--map-line);
+  background: var(--card);
+  box-shadow: 0 4px 15px color-mix(in oklch, var(--foreground) 8%, transparent);
+}
+
+.schema-controls {
+  right: 14px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 12px;
+}
+
+.schema-controls button {
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 8px;
+  color: var(--map-ink);
+}
+
+.schema-control-divider {
+  width: 1px;
+  height: 22px;
+  margin-inline: 2px;
+  background: var(--map-line);
+}
+
+.schema-zoom {
+  width: 3.1em;
+  color: var(--muted-foreground);
+  font: 600 11px/1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.schema-overview {
+  left: 14px;
+  display: none;
+  width: 144px;
+  overflow: hidden;
+  border-radius: 12px;
+  color: var(--muted-foreground);
+}
+
+.schema-overview > span {
+  display: block;
+  padding: 6px 9px;
+  border-bottom: 1px solid var(--map-line);
+  font: 600 9px/1 var(--font-mono);
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.schema-overview svg {
+  display: block;
+  width: 100%;
+  height: 66px;
+  background: var(--map-paper);
+}
+
+.schema-overview-node {
+  fill: var(--map-line);
+}
+
+.schema-overview-active {
+  fill: var(--map-focus);
+}
+
+.schema-overview-camera {
+  fill: color-mix(in oklch, var(--map-focus) 12%, transparent);
+  stroke: var(--map-focus);
+  stroke-width: 1;
+}
+
+@media (width >= 40rem) {
+  .schema-overview {
+    display: block;
+  }
+}
+
+@media (width < 40rem) {
+  .schema-controls {
+    top: 12px;
+    right: 12px;
+    bottom: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .schema-node {
+    transition: none;
+  }
+}

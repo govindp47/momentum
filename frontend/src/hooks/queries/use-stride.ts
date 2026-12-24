@@ -720,3 +720,13 @@ export function useExportJson(journeyId?: number) {
     enabled: false, // caller triggers via refetch()
   });
 }
+
+export function useExportCsv() {
+  return useQuery({
+    queryKey: ["stride", "export", "csv"],
+    queryFn: () => strideApi.exportCsv(),
+    staleTime: Infinity,
+    gcTime: 0,
+    enabled: false,
+  });
+}

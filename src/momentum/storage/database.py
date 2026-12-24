@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Buffer, Generator, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from threading import RLock, get_ident
 from time import monotonic, sleep
@@ -285,6 +285,18 @@ class Database:
                 raise
             finally:
                 self._transaction_owner = None
+
+    @contextmanager
+    def read_snapshot(self) -> Generator[sqlite3.Connection, None, None]:
+        """Open an isolated, read-only snapshot of the initialized application database."""
+        uri = self._db_path.resolve().as_uri() + "?mode=ro"
+        with closing(
+            sqlite3.connect(uri, uri=True, timeout=_BUSY_TIMEOUT_SECONDS, isolation_level=None)
+        ) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA trusted_schema = OFF")
+            conn.execute("BEGIN")
+            yield conn
 
     def require_transaction(self) -> None:
         """Require a live transaction() scope owned by this caller's thread."""

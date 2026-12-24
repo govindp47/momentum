@@ -11,6 +11,10 @@ import {
 import { useEffect, type ReactNode } from "react";
 
 import { AuthGate } from "@/components/auth/auth-gate";
+import {
+  SidebarPreferenceContext,
+  useSidebarState,
+} from "@/lib/sidebar-preference";
 import appCss from "../styles.css?url";
 import { reportMomentumError } from "../lib/error-reporting";
 import { installGlobalHandlers, setCurrentRoute } from "../lib/telemetry";
@@ -119,9 +123,9 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 
 function RootShell({ children }: { children: ReactNode }) {
   // Bootstrap theme class before React hydrates to avoid flash.
-  const themeScript = `(function(){try{var t=localStorage.getItem('momentum-theme');document.documentElement.classList.toggle('dark',t!=='light');document.documentElement.classList.toggle('light',t==='light');}catch(e){document.documentElement.classList.add('dark');}})();`;
+  const themeScript = `(function(){try{var t=localStorage.getItem('momentum-theme');var dark=t==='system'?matchMedia('(prefers-color-scheme: dark)').matches:t!=='light';document.documentElement.classList.toggle('dark',dark);document.documentElement.classList.toggle('light',!dark);}catch(e){document.documentElement.classList.add('dark');}})();`;
   return (
-    <html lang="en" className="dark">
+    <html lang="en" className="dark" suppressHydrationWarning>
       <head>
         <HeadContent />
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
@@ -135,6 +139,7 @@ function RootShell({ children }: { children: ReactNode }) {
 }
 
 function RootComponent() {
+  const sidebar = useSidebarState();
   const { queryClient } = Route.useRouteContext();
   const location = useRouterState({ select: (s) => s.location.pathname });
 
@@ -151,7 +156,9 @@ function RootComponent() {
   return (
     <QueryClientProvider client={queryClient}>
       <AuthGate>
-        <Outlet />
+        <SidebarPreferenceContext.Provider value={sidebar}>
+          <Outlet />
+        </SidebarPreferenceContext.Provider>
       </AuthGate>
     </QueryClientProvider>
   );

@@ -1,16 +1,20 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { AlertTriangle, Bug, RefreshCw, Server } from "lucide-react";
-import { useState } from "react";
+import { Activity, Bug, List, Server } from "lucide-react";
+import { useState, type ReactNode } from "react";
 
-import { AppShell } from "@/components/app-shell";
 import {
   BackendEventFilters,
   FrontendEventFilters,
 } from "@/components/developer/event-filters";
 import { EventList } from "@/components/developer/event-list";
-import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  InspectionHeader,
+  InspectionLoading,
+  InspectionMessage,
+  inspectionAccent,
+  inspectionPanel,
+} from "@/components/developer/inspection-ui";
+import { Tabs, TabsContent } from "@/components/ui/tabs";
 import {
   useBackendLogs,
   useFrontendErrors,
@@ -19,6 +23,7 @@ import {
   DEFAULT_BACKEND_FILTERS,
   DEFAULT_FRONTEND_FILTERS,
 } from "@/lib/developer-filters";
+import { cn } from "@/lib/utils";
 import type {
   BackendLogFilters,
   FrontendErrorFilters,
@@ -27,99 +32,41 @@ import type {
 export const Route = createFileRoute("/developer/events")({
   head: () => ({
     meta: [
-      { title: "Errors & Logs · Momentum" },
+      { title: "Signal Desk · Control Room" },
       {
         name: "description",
         content:
-          "Inspect frontend errors and backend logs captured by Momentum.",
+          "Review frontend errors and backend logs captured by Momentum.",
       },
     ],
   }),
-  component: DeveloperEventsPage,
+  component: SignalDesk,
 });
 
-type EventTab = "frontend" | "backend";
-
-const headerTabClassName =
-  "group relative h-7 shrink-0 gap-1.5 rounded-2xl border border-transparent bg-transparent px-2.5 py-0 text-xs font-medium text-muted-foreground shadow-none transition-all duration-150 hover:border-rose-500/25 hover:bg-rose-500/10 hover:text-rose-600 data-[state=active]:border-rose-500/25 data-[state=active]:bg-rose-500/10 data-[state=active]:text-rose-600 data-[state=active]:shadow-[0_8px_24px_-12px_color-mix(in_oklch,var(--color-rose-500)_55%,transparent)] sm:px-3 sm:text-sm dark:hover:border-rose-400/25 dark:hover:bg-rose-400/10 dark:hover:text-rose-400 dark:data-[state=active]:border-rose-400/25 dark:data-[state=active]:bg-rose-400/10 dark:data-[state=active]:text-rose-400 dark:data-[state=active]:shadow-[0_8px_26px_-12px_color-mix(in_oklch,var(--color-rose-400)_65%,transparent)]";
-
-function ActiveHeaderTabIndicator() {
-  return (
-    <span className="absolute inset-x-3 -bottom-0.5 hidden h-0.5 rounded-full bg-orange-500 group-data-[state=active]:block dark:bg-orange-300" />
-  );
-}
-
-function LoadingEvents() {
-  return (
-    <div className="space-y-3" aria-label="Loading diagnostic events">
-      {[0, 1, 2].map((item) => (
-        <div
-          key={item}
-          className="rounded-3xl border border-border/70 bg-card/80 p-5 shadow-sm"
-        >
-          <div className="flex gap-3">
-            <Skeleton className="h-5 w-16" />
-            <div className="flex-1 space-y-2">
-              <Skeleton className="h-4 w-2/3" />
-              <Skeleton className="h-3 w-1/2" />
-              <Skeleton className="h-3 w-1/3" />
-            </div>
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function EventsError({
-  kind,
-  onRetry,
+function EventFeed({
+  filters,
+  children,
 }: {
-  kind: EventTab;
-  onRetry: () => void;
+  filters: ReactNode;
+  children: ReactNode;
 }) {
   return (
-    <div className="flex flex-col items-center py-10 text-center">
-      <AlertTriangle className="h-8 w-8 text-destructive" />
-      <h3 className="mt-2 text-sm font-semibold">
-        {kind === "frontend" ? "Frontend errors" : "Backend logs"} couldn't load
+    <section
+      aria-label="Event feed"
+      className={cn(inspectionPanel, "overflow-hidden")}
+    >
+      <h3 className="flex items-center gap-2 p-3 text-sm font-bold tracking-tight sm:px-4">
+        <List aria-hidden="true" className={cn("size-4", inspectionAccent)} />
+        Event feed
       </h3>
-      <p className="mt-1 max-w-md text-xs text-muted-foreground">
-        Check that developer mode is still enabled and try again.
-      </p>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        className="mt-4 rounded-2xl"
-        onClick={onRetry}
-      >
-        <RefreshCw /> Retry
-      </Button>
-    </div>
+      {filters}
+      <div className="p-3 sm:px-4">{children}</div>
+    </section>
   );
 }
 
-function EmptyEvents({ kind }: { kind: EventTab }) {
-  const Icon = kind === "frontend" ? Bug : Server;
-  return (
-    <div className="flex flex-col items-center py-12 text-center">
-      <span className="flex h-11 w-11 items-center justify-center text-primary">
-        <Icon className="h-6 w-6" />
-      </span>
-      <h3 className="mt-2 text-sm font-semibold">
-        {kind === "frontend" ? "No frontend errors" : "No backend events"}
-      </h3>
-      <p className="mt-1 text-xs text-muted-foreground">
-        Nothing has been {kind === "frontend" ? "captured" : "recorded"} for the
-        selected filters.
-      </p>
-    </div>
-  );
-}
-
-function DeveloperEventsPage() {
-  const [tab, setTab] = useState<EventTab>("frontend");
+function SignalDesk() {
+  const [tab, setTab] = useState("frontend");
   const [frontendFilters, setFrontendFilters] = useState<FrontendErrorFilters>(
     DEFAULT_FRONTEND_FILTERS,
   );
@@ -128,69 +75,75 @@ function DeveloperEventsPage() {
   );
   const frontend = useFrontendErrors(frontendFilters, tab === "frontend");
   const backend = useBackendLogs(backendFilters, tab === "backend");
+  const activeFeed = tab === "frontend" ? frontend : backend;
 
   return (
-    <Tabs value={tab} onValueChange={(value) => setTab(value as EventTab)}>
-      <AppShell
-        subApp="dashboard"
-        pageNavigation={
-          <TabsList
-            aria-label="Diagnostic event source"
-            className="h-auto gap-1.5 bg-transparent p-0"
-          >
-            <TabsTrigger value="frontend" className={headerTabClassName}>
-              <Bug size={14} className="shrink-0 transition-colors" />
-              Frontend Errors
-              <ActiveHeaderTabIndicator />
-            </TabsTrigger>
-            <TabsTrigger value="backend" className={headerTabClassName}>
-              <Server size={14} className="shrink-0 transition-colors" />
-              Backend Logs
-              <ActiveHeaderTabIndicator />
-            </TabsTrigger>
-          </TabsList>
+    <Tabs value={tab} onValueChange={setTab} className="space-y-4">
+      <InspectionHeader
+        icon={Activity}
+        title="Signal Desk"
+        description="Trace frontend errors and backend logs from one place."
+        views={[
+          { value: "frontend", label: "Frontend Errors", icon: Bug },
+          { value: "backend", label: "Backend Logs", icon: Server },
+        ]}
+        statistics={
+          activeFeed.isSuccess
+            ? [{ label: "events shown", value: activeFeed.data.length }]
+            : undefined
         }
-      >
-        <div className="mx-auto w-full max-w-5xl space-y-6">
-          <TabsContent value="frontend" className="mt-5 space-y-5">
+        refreshing={activeFeed.isFetching}
+        onRefresh={() => void activeFeed.refetch()}
+      />
+
+      <TabsContent value="frontend" className="mt-0">
+        <EventFeed
+          filters={
             <FrontendEventFilters
               filters={frontendFilters}
               onApply={setFrontendFilters}
             />
-            {frontend.isPending ? (
-              <LoadingEvents />
-            ) : frontend.isError ? (
-              <EventsError
-                kind="frontend"
-                onRetry={() => void frontend.refetch()}
-              />
-            ) : frontend.data.length === 0 ? (
-              <EmptyEvents kind="frontend" />
-            ) : (
-              <EventList kind="frontend" events={frontend.data} />
-            )}
-          </TabsContent>
-
-          <TabsContent value="backend" className="mt-5 space-y-5">
+          }
+        >
+          {frontend.isPending ? (
+            <InspectionLoading label="Loading frontend errors" />
+          ) : frontend.isError ? (
+            <InspectionMessage onRetry={() => void frontend.refetch()}>
+              Frontend errors couldn’t load.
+            </InspectionMessage>
+          ) : frontend.data.length === 0 ? (
+            <InspectionMessage>
+              No frontend errors match these filters.
+            </InspectionMessage>
+          ) : (
+            <EventList kind="frontend" events={frontend.data} />
+          )}
+        </EventFeed>
+      </TabsContent>
+      <TabsContent value="backend" className="mt-0">
+        <EventFeed
+          filters={
             <BackendEventFilters
               filters={backendFilters}
               onApply={setBackendFilters}
             />
-            {backend.isPending ? (
-              <LoadingEvents />
-            ) : backend.isError ? (
-              <EventsError
-                kind="backend"
-                onRetry={() => void backend.refetch()}
-              />
-            ) : backend.data.length === 0 ? (
-              <EmptyEvents kind="backend" />
-            ) : (
-              <EventList kind="backend" events={backend.data} />
-            )}
-          </TabsContent>
-        </div>
-      </AppShell>
+          }
+        >
+          {backend.isPending ? (
+            <InspectionLoading label="Loading backend logs" />
+          ) : backend.isError ? (
+            <InspectionMessage onRetry={() => void backend.refetch()}>
+              Backend logs couldn’t load.
+            </InspectionMessage>
+          ) : backend.data.length === 0 ? (
+            <InspectionMessage>
+              No backend events match these filters.
+            </InspectionMessage>
+          ) : (
+            <EventList kind="backend" events={backend.data} />
+          )}
+        </EventFeed>
+      </TabsContent>
     </Tabs>
   );
 }

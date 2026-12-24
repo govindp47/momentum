@@ -10,10 +10,15 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as DeveloperRouteImport } from './routes/developer'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as MomentsRouteImport } from './routes/moments'
+import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as SetupRouteImport } from './routes/setup'
+import { Route as DeveloperIndexRouteImport } from './routes/developer/index'
+import { Route as DeveloperAtlasRouteImport } from './routes/developer/atlas'
 import { Route as DeveloperEventsRouteImport } from './routes/developer/events'
+import { Route as DeveloperVaultRouteImport } from './routes/developer/vault'
 import { Route as LedgerCommitmentsRouteImport } from './routes/ledger/commitments'
 import { Route as LedgerHistoryRouteImport } from './routes/ledger/history'
 import { Route as LedgerInsightsRouteImport } from './routes/ledger/insights'
@@ -32,6 +37,11 @@ const IndexRoute = IndexRouteImport.update({
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DeveloperRoute = DeveloperRouteImport.update({
+  id: '/developer',
+  path: '/developer',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const LoginRoute = LoginRouteImport.update({
   id: '/login',
   path: '/login',
@@ -42,15 +52,35 @@ const MomentsRoute = MomentsRouteImport.update({
   path: '/moments',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SettingsRoute = SettingsRouteImport.update({
+  id: '/settings',
+  path: '/settings',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SetupRoute = SetupRouteImport.update({
   id: '/setup',
   path: '/setup',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DeveloperIndexRoute = DeveloperIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => DeveloperRoute,
+} as any)
+const DeveloperAtlasRoute = DeveloperAtlasRouteImport.update({
+  id: '/atlas',
+  path: '/atlas',
+  getParentRoute: () => DeveloperRoute,
+} as any)
 const DeveloperEventsRoute = DeveloperEventsRouteImport.update({
-  id: '/developer/events',
-  path: '/developer/events',
-  getParentRoute: () => rootRouteImport,
+  id: '/events',
+  path: '/events',
+  getParentRoute: () => DeveloperRoute,
+} as any)
+const DeveloperVaultRoute = DeveloperVaultRouteImport.update({
+  id: '/vault',
+  path: '/vault',
+  getParentRoute: () => DeveloperRoute,
 } as any)
 const LedgerCommitmentsRoute = LedgerCommitmentsRouteImport.update({
   id: '/ledger/commitments',
@@ -115,10 +145,14 @@ const StrideJourneysNewRoute = StrideJourneysNewRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/developer': typeof DeveloperRouteWithChildren
   '/login': typeof LoginRoute
   '/moments': typeof MomentsRoute
+  '/settings': typeof SettingsRoute
   '/setup': typeof SetupRoute
+  '/developer/atlas': typeof DeveloperAtlasRoute
   '/developer/events': typeof DeveloperEventsRoute
+  '/developer/vault': typeof DeveloperVaultRoute
   '/ledger/commitments': typeof LedgerCommitmentsRoute
   '/ledger/history': typeof LedgerHistoryRoute
   '/ledger/insights': typeof LedgerInsightsRoute
@@ -128,6 +162,7 @@ export interface FileRoutesByFullPath {
   '/stride/insights': typeof StrideInsightsRoute
   '/stride/journeys': typeof StrideJourneysRouteWithChildren
   '/stride/today': typeof StrideTodayRoute
+  '/developer/': typeof DeveloperIndexRoute
   '/stride/journeys/$journeyId': typeof StrideJourneysJourneyIdRoute
   '/stride/journeys/new': typeof StrideJourneysNewRoute
   '/stride/journeys/': typeof StrideJourneysIndexRoute
@@ -136,8 +171,11 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
   '/moments': typeof MomentsRoute
+  '/settings': typeof SettingsRoute
   '/setup': typeof SetupRoute
+  '/developer/atlas': typeof DeveloperAtlasRoute
   '/developer/events': typeof DeveloperEventsRoute
+  '/developer/vault': typeof DeveloperVaultRoute
   '/ledger/commitments': typeof LedgerCommitmentsRoute
   '/ledger/history': typeof LedgerHistoryRoute
   '/ledger/insights': typeof LedgerInsightsRoute
@@ -146,6 +184,7 @@ export interface FileRoutesByTo {
   '/stride/history': typeof StrideHistoryRoute
   '/stride/insights': typeof StrideInsightsRoute
   '/stride/today': typeof StrideTodayRoute
+  '/developer': typeof DeveloperIndexRoute
   '/stride/journeys/$journeyId': typeof StrideJourneysJourneyIdRoute
   '/stride/journeys/new': typeof StrideJourneysNewRoute
   '/stride/journeys': typeof StrideJourneysIndexRoute
@@ -153,10 +192,14 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/developer': typeof DeveloperRouteWithChildren
   '/login': typeof LoginRoute
   '/moments': typeof MomentsRoute
+  '/settings': typeof SettingsRoute
   '/setup': typeof SetupRoute
+  '/developer/atlas': typeof DeveloperAtlasRoute
   '/developer/events': typeof DeveloperEventsRoute
+  '/developer/vault': typeof DeveloperVaultRoute
   '/ledger/commitments': typeof LedgerCommitmentsRoute
   '/ledger/history': typeof LedgerHistoryRoute
   '/ledger/insights': typeof LedgerInsightsRoute
@@ -166,6 +209,7 @@ export interface FileRoutesById {
   '/stride/insights': typeof StrideInsightsRoute
   '/stride/journeys': typeof StrideJourneysRouteWithChildren
   '/stride/today': typeof StrideTodayRoute
+  '/developer/': typeof DeveloperIndexRoute
   '/stride/journeys/$journeyId': typeof StrideJourneysJourneyIdRoute
   '/stride/journeys/new': typeof StrideJourneysNewRoute
   '/stride/journeys/': typeof StrideJourneysIndexRoute
@@ -174,10 +218,14 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/developer'
     | '/login'
     | '/moments'
+    | '/settings'
     | '/setup'
+    | '/developer/atlas'
     | '/developer/events'
+    | '/developer/vault'
     | '/ledger/commitments'
     | '/ledger/history'
     | '/ledger/insights'
@@ -187,6 +235,7 @@ export interface FileRouteTypes {
     | '/stride/insights'
     | '/stride/journeys'
     | '/stride/today'
+    | '/developer/'
     | '/stride/journeys/$journeyId'
     | '/stride/journeys/new'
     | '/stride/journeys/'
@@ -195,8 +244,11 @@ export interface FileRouteTypes {
     | '/'
     | '/login'
     | '/moments'
+    | '/settings'
     | '/setup'
+    | '/developer/atlas'
     | '/developer/events'
+    | '/developer/vault'
     | '/ledger/commitments'
     | '/ledger/history'
     | '/ledger/insights'
@@ -205,16 +257,21 @@ export interface FileRouteTypes {
     | '/stride/history'
     | '/stride/insights'
     | '/stride/today'
+    | '/developer'
     | '/stride/journeys/$journeyId'
     | '/stride/journeys/new'
     | '/stride/journeys'
   id:
     | '__root__'
     | '/'
+    | '/developer'
     | '/login'
     | '/moments'
+    | '/settings'
     | '/setup'
+    | '/developer/atlas'
     | '/developer/events'
+    | '/developer/vault'
     | '/ledger/commitments'
     | '/ledger/history'
     | '/ledger/insights'
@@ -224,6 +281,7 @@ export interface FileRouteTypes {
     | '/stride/insights'
     | '/stride/journeys'
     | '/stride/today'
+    | '/developer/'
     | '/stride/journeys/$journeyId'
     | '/stride/journeys/new'
     | '/stride/journeys/'
@@ -231,10 +289,11 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  DeveloperRoute: typeof DeveloperRouteWithChildren
   LoginRoute: typeof LoginRoute
   MomentsRoute: typeof MomentsRoute
+  SettingsRoute: typeof SettingsRoute
   SetupRoute: typeof SetupRoute
-  DeveloperEventsRoute: typeof DeveloperEventsRoute
   LedgerCommitmentsRoute: typeof LedgerCommitmentsRoute
   LedgerHistoryRoute: typeof LedgerHistoryRoute
   LedgerInsightsRoute: typeof LedgerInsightsRoute
@@ -255,6 +314,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/developer': {
+      id: '/developer'
+      path: '/developer'
+      fullPath: '/developer'
+      preLoaderRoute: typeof DeveloperRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/login': {
       id: '/login'
       path: '/login'
@@ -269,6 +335,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MomentsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/settings': {
+      id: '/settings'
+      path: '/settings'
+      fullPath: '/settings'
+      preLoaderRoute: typeof SettingsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/setup': {
       id: '/setup'
       path: '/setup'
@@ -276,12 +349,33 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SetupRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/developer/': {
+      id: '/developer/'
+      path: '/'
+      fullPath: '/developer/'
+      preLoaderRoute: typeof DeveloperIndexRouteImport
+      parentRoute: typeof DeveloperRoute
+    }
+    '/developer/atlas': {
+      id: '/developer/atlas'
+      path: '/atlas'
+      fullPath: '/developer/atlas'
+      preLoaderRoute: typeof DeveloperAtlasRouteImport
+      parentRoute: typeof DeveloperRoute
+    }
     '/developer/events': {
       id: '/developer/events'
-      path: '/developer/events'
+      path: '/events'
       fullPath: '/developer/events'
       preLoaderRoute: typeof DeveloperEventsRouteImport
-      parentRoute: typeof rootRouteImport
+      parentRoute: typeof DeveloperRoute
+    }
+    '/developer/vault': {
+      id: '/developer/vault'
+      path: '/vault'
+      fullPath: '/developer/vault'
+      preLoaderRoute: typeof DeveloperVaultRouteImport
+      parentRoute: typeof DeveloperRoute
     }
     '/ledger/commitments': {
       id: '/ledger/commitments'
@@ -370,6 +464,24 @@ declare module '@tanstack/react-router' {
   }
 }
 
+interface DeveloperRouteChildren {
+  DeveloperAtlasRoute: typeof DeveloperAtlasRoute
+  DeveloperEventsRoute: typeof DeveloperEventsRoute
+  DeveloperVaultRoute: typeof DeveloperVaultRoute
+  DeveloperIndexRoute: typeof DeveloperIndexRoute
+}
+
+const DeveloperRouteChildren: DeveloperRouteChildren = {
+  DeveloperAtlasRoute: DeveloperAtlasRoute,
+  DeveloperEventsRoute: DeveloperEventsRoute,
+  DeveloperVaultRoute: DeveloperVaultRoute,
+  DeveloperIndexRoute: DeveloperIndexRoute,
+}
+
+const DeveloperRouteWithChildren = DeveloperRoute._addFileChildren(
+  DeveloperRouteChildren,
+)
+
 interface StrideJourneysRouteChildren {
   StrideJourneysJourneyIdRoute: typeof StrideJourneysJourneyIdRoute
   StrideJourneysNewRoute: typeof StrideJourneysNewRoute
@@ -388,10 +500,11 @@ const StrideJourneysRouteWithChildren = StrideJourneysRoute._addFileChildren(
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  DeveloperRoute: DeveloperRouteWithChildren,
   LoginRoute: LoginRoute,
   MomentsRoute: MomentsRoute,
+  SettingsRoute: SettingsRoute,
   SetupRoute: SetupRoute,
-  DeveloperEventsRoute: DeveloperEventsRoute,
   LedgerCommitmentsRoute: LedgerCommitmentsRoute,
   LedgerHistoryRoute: LedgerHistoryRoute,
   LedgerInsightsRoute: LedgerInsightsRoute,

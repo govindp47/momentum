@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from momentum.auth.domain.models import CurrentSession, User
+from momentum.auth.domain.rules import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
 from momentum.auth.services.authentication_service import AuthenticationService
 
 
@@ -21,6 +22,19 @@ class LoginRequest(BaseModel):
 
 class DeveloperModeRequest(BaseModel):
     enabled: bool
+
+
+class UpdateProfileRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=100)
+
+
+class ChangePasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: SecretStr = Field(min_length=1, max_length=MAX_PASSWORD_LENGTH)
+    new_password: SecretStr = Field(min_length=MIN_PASSWORD_LENGTH, max_length=MAX_PASSWORD_LENGTH)
 
 
 class AuthenticatedUserResponse(BaseModel):

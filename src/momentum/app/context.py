@@ -12,6 +12,8 @@ from momentum.auth.repositories.auth_repository import AuthRepository
 from momentum.auth.services.authentication_service import AuthenticationService
 from momentum.config import AppConfig
 from momentum.dashboard.service import DashboardService
+from momentum.developer.repository import DatabaseInspectionRepository
+from momentum.developer.service import DatabaseInspectionService
 from momentum.frontend_telemetry.repository import FrontendTelemetryRepository
 from momentum.frontend_telemetry.service import FrontendTelemetryService
 from momentum.ledger.repositories.entry_repository import (
@@ -89,6 +91,10 @@ class AppContext:
             self._owns_database = False
 
         connection = self.database.conn
+        self.database_inspection_service = DatabaseInspectionService(
+            DatabaseInspectionRepository(),
+            self.database.read_snapshot,
+        )
 
         self.moments_service = MomentsService(
             MomentsRepository(connection),

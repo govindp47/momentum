@@ -1,11 +1,3 @@
-/**
- * Global dark/light theme context for Momentum.
- *
- * Persists preference to localStorage under "momentum-theme".
- * Applies by toggling the "dark" class on <html> (the shell uses class="dark").
- * Light mode is the absence of "dark" on the html element.
- */
-
 import {
   createContext,
   useContext,
@@ -15,50 +7,69 @@ import {
 } from "react";
 
 type Theme = "dark" | "light";
+export type ThemePreference = Theme | "system";
 
 interface ThemeContextValue {
-  theme: Theme;
-  toggleTheme: () => void;
+  preference: ThemePreference;
+  setPreference: (preference: ThemePreference) => void;
 }
 
 const STORAGE_KEY = "momentum-theme";
+const SYSTEM_THEME_QUERY = "(prefers-color-scheme: dark)";
 
 const ThemeContext = createContext<ThemeContextValue>({
-  theme: "dark",
-  toggleTheme: () => {},
+  preference: "dark",
+  setPreference: () => {},
 });
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const [theme, setTheme] = useState<Theme>("dark");
+  const [preference, setPreference] = useState<ThemePreference | null>(null);
 
-  // On mount: read stored preference and apply it.
   useEffect(() => {
+    let stored: string | null = null;
     try {
-      const stored = window.localStorage.getItem(STORAGE_KEY);
-      const resolved: Theme =
-        stored === "light" || stored === "dark" ? stored : "dark";
-      setTheme(resolved);
-      applyTheme(resolved);
+      stored = window.localStorage.getItem(STORAGE_KEY);
     } catch {
-      /* ignore */
+      // The current page can still use a theme when storage is unavailable.
     }
+    setPreference(stored === "light" || stored === "system" ? stored : "dark");
   }, []);
 
-  const toggleTheme = () => {
-    setTheme((prev) => {
-      const next: Theme = prev === "dark" ? "light" : "dark";
-      applyTheme(next);
-      try {
-        window.localStorage.setItem(STORAGE_KEY, next);
-      } catch {
-        /* ignore */
-      }
-      return next;
-    });
-  };
+  useEffect(() => {
+    if (!preference) return;
+    const system = window.matchMedia(SYSTEM_THEME_QUERY);
+    const update = () => {
+      const resolved =
+        preference === "system"
+          ? system.matches
+            ? "dark"
+            : "light"
+          : preference;
+      document.documentElement.classList.toggle("dark", resolved === "dark");
+      document.documentElement.classList.toggle("light", resolved === "light");
+    };
+    update();
+    if (preference !== "system") return;
+    system.addEventListener("change", update);
+    return () => system.removeEventListener("change", update);
+  }, [preference]);
+
+  function chooseTheme(next: ThemePreference) {
+    setPreference(next);
+    try {
+      window.localStorage.setItem(STORAGE_KEY, next);
+    } catch {
+      // Storage may be blocked by the browser.
+    }
+  }
 
   return (
-    <ThemeContext.Provider value={{ theme, toggleTheme }}>
+    <ThemeContext.Provider
+      value={{
+        preference: preference ?? "dark",
+        setPreference: chooseTheme,
+      }}
+    >
       {children}
     </ThemeContext.Provider>
   );
@@ -67,16 +78,4 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 // eslint-disable-next-line react-refresh/only-export-components
 export function useTheme(): ThemeContextValue {
   return useContext(ThemeContext);
-}
-
-/** Apply theme by toggling "dark" class on the document root. */
-function applyTheme(theme: Theme) {
-  const html = document.documentElement;
-  if (theme === "dark") {
-    html.classList.add("dark");
-    html.classList.remove("light");
-  } else {
-    html.classList.remove("dark");
-    html.classList.add("light");
-  }
 }

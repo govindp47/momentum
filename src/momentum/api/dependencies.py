@@ -11,6 +11,7 @@ from momentum.auth.constants import AUTH_COOKIE_NAME
 from momentum.auth.domain.models import CurrentSession
 from momentum.auth.services.authentication_service import AuthenticationService
 from momentum.dashboard.service import DashboardService
+from momentum.developer.service import DatabaseInspectionService
 from momentum.frontend_telemetry.service import FrontendTelemetryService
 from momentum.ledger.services.stats_service import StatsService as LedgerStatsService
 from momentum.ledger.services.task_service import TaskService as LedgerTaskService
@@ -167,3 +168,9 @@ def get_backend_telemetry_service(
 ) -> BackendTelemetryService:
     """Return the backend telemetry inspection service."""
     return context.backend_telemetry_service
+
+
+def get_database_inspection_service(
+    context: Annotated[AppContext, Depends(get_app_context)],
+) -> DatabaseInspectionService:
+    return context.database_inspection_service

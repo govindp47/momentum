@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -160,6 +161,84 @@ def test_database_constraint_enforces_single_owner(auth_app: tuple[FastAPI, Path
 
     assert sorted(results) == ["OwnerAlreadyExists", "created"]
     assert count == 1
+
+
+def test_only_the_owner_can_update_the_display_name(auth_app: tuple[FastAPI, Path]) -> None:
+    app, _ = auth_app
+    with TestClient(app) as client:
+        _signup(client)
+        assert client.patch("/api/v1/auth/me", json={"name": "Unauthorized"}).status_code == 401
+        assert _login(client).status_code == 200
+        assert client.post("/api/v1/auth/developer-mode", json={"enabled": True}).status_code == 200
+        for payload in (
+            {"name": "  "},
+            {"name": "x" * 101},
+            {"name": "Owner", "username": "other"},
+        ):
+            assert client.patch("/api/v1/auth/me", json=payload).status_code == 422
+        assert client.get("/api/v1/auth/me").json()["user"]["name"] == "Momentum Owner"
+
+        response = client.patch("/api/v1/auth/me", json={"name": "  Owner Renamed  "})
+        assert response.status_code == 200
+        assert response.headers["Cache-Control"] == "no-store"
+        assert response.json() == {"id": 1, "name": "Owner Renamed", "username": "owner"}
+        session = client.get("/api/v1/auth/me").json()
+        assert session["user"] == response.json()
+        assert session["developer_mode"] is True
+        assert client.post("/api/v1/auth/logout").status_code == 204
+        assert _login(client).json()["user"] == response.json()
+
+
+def test_change_password_requires_current_credentials_and_valid_replacement(
+    auth_app: tuple[FastAPI, Path],
+) -> None:
+    app, _ = auth_app
+    endpoint = "/api/v1/auth/me/password"
+    payload = {"current_password": PASSWORD, "new_password": "a replacement password"}
+    with TestClient(app) as client:
+        _signup(client)
+        assert client.post(endpoint, json=payload).status_code == 401
+        assert _login(client).status_code == 200
+        for invalid in (
+            {"current_password": PASSWORD},
+            {**payload, "new_password": "too short"},
+            {**payload, "new_password": "x" * 129},
+            {**payload, "new_password": PASSWORD},
+            {**payload, "current_password": "x" * 129},
+            {**payload, "username": "other"},
+        ):
+            response = client.post(endpoint, json=invalid)
+            assert response.status_code == 422
+            assert PASSWORD not in response.text
+            for value in invalid.values():
+                assert value not in response.text
+        wrong = client.post(endpoint, json={**payload, "current_password": "wrong password"})
+        assert wrong.status_code == 403
+        assert wrong.json() == {"detail": "Current password is incorrect."}
+        assert client.get("/api/v1/auth/me").status_code == 200
+        assert _login(client).status_code == 200
+
+
+def test_change_password_preserves_this_session_and_revokes_others(
+    auth_app: tuple[FastAPI, Path],
+) -> None:
+    app, _ = auth_app
+    replacement = "a replacement password"
+    with TestClient(app) as client, closing(TestClient(app)) as other:
+        _signup(client)
+        assert _login(other).status_code == 200
+        original = _login(client).json()
+        response = client.post(
+            "/api/v1/auth/me/password",
+            json={"current_password": PASSWORD, "new_password": replacement},
+        )
+        assert response.status_code == 204
+        assert response.content == b""
+        assert response.headers["Cache-Control"] == "no-store"
+        assert client.get("/api/v1/auth/me").json() == original
+        assert other.get("/api/v1/auth/me").status_code == 401
+        assert _login(other).status_code == 401
+        assert _login(other, password=replacement).json() == original
 
 
 def test_login_uses_generic_failure_and_opaque_httponly_cookie(

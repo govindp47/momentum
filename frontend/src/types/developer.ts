@@ -69,3 +69,107 @@ export interface BackendLogFilters {
   level: string;
   days: EventDaysFilter;
 }
+
+export type ApiSchema = {
+  $ref?: string;
+  type?: string | string[];
+  items?: ApiSchema;
+  anyOf?: ApiSchema[];
+  title?: string;
+};
+
+export type ApiContent = Record<string, { schema?: ApiSchema }>;
+
+export type ApiOperation = {
+  method: string;
+  path: string;
+  tags: string[];
+  summary: string;
+  description: string | null;
+  operation_id: string | null;
+  deprecated: boolean;
+  documented: boolean;
+  access: "developer" | "session" | "unspecified";
+  parameters: {
+    $ref?: string;
+    name?: string;
+    in?: string;
+    required?: boolean;
+    description?: string;
+    schema?: ApiSchema;
+  }[];
+  request_body: {
+    $ref?: string;
+    required?: boolean;
+    description?: string;
+    content?: ApiContent;
+  } | null;
+  responses: Record<
+    string,
+    { $ref?: string; description?: string; content?: ApiContent }
+  >;
+};
+
+export type ApiCatalog = {
+  title: string;
+  version: string;
+  openapi_version: string;
+  operations: ApiOperation[];
+};
+
+export type DatabaseTable = {
+  name: string;
+  kind: string;
+  column_count: number;
+  without_rowid: boolean;
+  strict: boolean;
+};
+
+export type DatabaseForeignKey = {
+  id: number;
+  source_table: string;
+  target_table: string;
+  columns: { source_column: string; target_column: string | null }[];
+  on_update: string;
+  on_delete: string;
+};
+
+export type DatabaseCatalog = {
+  tables: DatabaseTable[];
+  foreign_keys: DatabaseForeignKey[];
+  key_columns: Record<
+    string,
+    Pick<DatabaseColumn, "name" | "declared_type" | "primary_key_position">[]
+  >;
+};
+
+export type DatabaseColumn = {
+  name: string;
+  declared_type: string;
+  not_null: boolean;
+  primary_key_position: number;
+  default_sql: string | null;
+  visibility: number;
+  protected: boolean;
+};
+
+export type DatabaseCell = {
+  kind: "null" | "integer" | "real" | "text" | "blob" | "protected";
+  value: string | null;
+};
+
+export type DatabaseRecordPage = {
+  table: DatabaseTable;
+  columns: DatabaseColumn[];
+  indexes: {
+    name: string;
+    unique: boolean;
+    partial: boolean;
+    origin: string;
+    columns: (string | null)[];
+  }[];
+  rows: DatabaseCell[][];
+  total: number;
+  offset: number;
+  limit: number;
+};

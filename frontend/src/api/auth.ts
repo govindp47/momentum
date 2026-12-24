@@ -4,9 +4,11 @@ import type {
   AuthState,
   AuthStatusResponse,
   AuthenticatedUser,
+  ChangePasswordRequest,
   DeveloperModeResponse,
   LoginRequest,
   SignupRequest,
+  UpdateProfileRequest,
 } from "@/types/auth";
 
 const AUTH_BASE = "/v1/auth";
@@ -63,6 +65,14 @@ export const authApi = {
 
   logout(): Promise<void> {
     return apiClient.post<void>(`${AUTH_BASE}/logout`, undefined);
+  },
+
+  changePassword(payload: ChangePasswordRequest): Promise<void> {
+    return apiClient.post<void>(`${AUTH_BASE}/me/password`, payload);
+  },
+
+  updateProfile(payload: UpdateProfileRequest): Promise<AuthenticatedUser> {
+    return apiClient.patch<AuthenticatedUser>(`${AUTH_BASE}/me`, payload);
   },
 
   setDeveloperMode(enabled: boolean): Promise<DeveloperModeResponse> {
