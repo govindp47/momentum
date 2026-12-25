@@ -410,3 +410,193 @@ def test_resume_reconciles_deadline_criteria_without_an_extra_log(
     assert client.post(f"{path}/resume").json()["status"] == "active"
     assert client.get(f"{path}/achievements").json()["achievements"][0]["moments_earned"] == 0
     assert len(client.get(f"{path}/progress").json()) == 1
+
+
+def test_stride_daily_focus_and_period_comparison(
+    lifecycle_api: tuple[TestClient, AppContext, list[datetime]],
+) -> None:
+    client, _, now = lifecycle_api
+    root = "/api/v1/stride/activity"
+    params = {"timezone": "Asia/Kolkata", "day": "2026-01-03"}
+    report = {
+        "timezone": "Asia/Kolkata",
+        "start_date": "2026-01-02",
+        "end_date": "2026-01-03",
+        "reference_date": "2026-01-03",
+        "year": 2026,
+    }
+    assert client.get(f"{root}/today", params=params).json() == []
+    assert client.get(f"{root}/insights", params=report).json()["current"]["totals"]["logs"] == 0
+    path = create_journey(client, target_value=10)
+    started = client.post(f"{path}/start").json()
+    for stamp in (
+        datetime(2026, 1, 1, 8, tzinfo=UTC),
+        datetime(2026, 1, 1, 19, tzinfo=UTC),
+        datetime(2026, 1, 3, 4, tzinfo=UTC),
+        datetime(2026, 1, 3, 5, tzinfo=UTC),
+    ):
+        now[0] = stamp
+        assert client.post(f"{path}/progress", json={}).status_code == 201
+    focus = client.get(f"{root}/today", params=params).json()[0]
+    assert focus["streak"]["current_streak"] == focus["streak"]["active_days"] == 3
+    assert focus["streak"]["last_active_date"] == params["day"]
+    assert focus["pace"]["days_elapsed"] == 3
+    utc_view = client.get(f"{root}/today", params={**params, "timezone": "UTC"}).json()[0]
+    assert utc_view["recent_days"][-3:] == [2, 0, 2]
+    assert utc_view["streak"]["current_streak"] == 1
+    assert utc_view["streak"]["active_days"] == 2
+    assert focus["today_logs"] == focus["today_value"] == 2
+    assert focus["recent_days"] == [0] * 11 + [1, 1, 2]
+    assert focus["priority"] == "logged"
+    assert focus["progress"]["percentage"] == 40
+    result = client.get(f"{root}/insights", params=report)
+    assert result.status_code == 200
+    data = result.json()
+    assert [(point["day"], point["active_days"], point["logs"]) for point in data["trend"]] == [
+        ("2026-01-02", 1, 1),
+        ("2026-01-03", 2, 3),
+    ]
+    assert [point["logs"] for point in data["previous_trend"]] == [0, 1]
+    year = client.get(f"{root}/insights", params={**report, "start_date": "2025-01-04"}).json()
+    assert len(year["trend"]) == len(year["previous_trend"]) <= 31
+    assert year["trend"][-1]["logs"] == year["current"]["totals"]["logs"] == 4
+    assert year["trend"][-1]["day"] == report["end_date"]
+    assert year["trend"][-1]["moments"] == year["current"]["totals"]["moments"]
+    assert data["current"]["totals"]["active_days"] == data["current"]["totals"]["longest_run"] == 2
+    assert data["current"]["totals"]["logs"] == 3
+    assert data["previous"]["start"] == "2025-12-31"
+    assert data["previous"]["totals"]["logs"] == 1
+    assert data["journeys"][0]["daily"] == {"2026-01-02": 1, "2026-01-03": 2}
+    assert data["journeys"][0]["previous_value"] == 1
+    assert data["months"][0]["totals"]["active_days"] == 3
+    assert data["rhythm"][4][0] == data["rhythm"][5][1] == 1
+    assert client.post(f"{path}/pause").status_code == 200
+    assert client.get(f"{root}/today", params=params).json() == []
+    assert (
+        client.get(f"{root}/insights", params={**report, "active_only": True}).json()["journeys"]
+        == []
+    )
+    assert (
+        client.get(f"{root}/insights", params={**report, "journey_id": started["id"]}).json()[
+            "journeys"
+        ][0]["value"]
+        == 3
+    )
+    for invalid in (
+        {"start_date": "2026-02-01"},
+        {"timezone": "bad/zone"},
+        {"end_date": "2026-01-04"},
+    ):
+        assert client.get(f"{root}/insights", params={**report, **invalid}).status_code == 400
+    assert client.get(f"{root}/insights", params={**report, "journey_id": 9999}).status_code == 404
+    assert client.get(f"{root}/today", params={**params, "timezone": "bad/zone"}).status_code == 400
+
+
+def test_focus_reorders_after_a_log_and_rewind_updates_both_windows(
+    lifecycle_api: tuple[TestClient, AppContext, list[datetime]],
+) -> None:
+    client, _, now = lifecycle_api
+    root = "/api/v1/stride/activity"
+    day = {"day": "2026-01-02", "timezone": "UTC"}
+    window = {
+        "start_date": day["day"],
+        "end_date": day["day"],
+        "reference_date": day["day"],
+        "timezone": "UTC",
+        "year": 2026,
+    }
+    path = create_journey(
+        client,
+        name="Two chapters",
+        chapter_mode="individual",
+        chapter_blueprint=None,
+        chapter_names=["Before dawn", "After dark"],
+        achievements=[
+            {
+                "title": "Turn the last page",
+                "stone": "concord",
+                "condition": "total_progress",
+                "threshold": 2,
+            },
+            {
+                "title": "Open the book",
+                "stone": "concord",
+                "condition": "total_progress",
+                "threshold": 1,
+            },
+        ],
+    )
+    started = client.post(f"{path}/start").json()
+    first, second = client.get(path + "/milestones").json()
+    due = create_journey(client, name="Deadline", target_date="2026-01-02")
+    assert client.post(due + "/start").status_code == 200
+    result = client.post(path + "/progress", json={"milestone_id": first["id"]})
+    assert result.status_code == 201
+    now[0] = datetime(2026, 1, 2, 8, tzinfo=UTC)
+    board = client.get(root + "/today", params=day).json()
+    assert [item["priority"] for item in board] == ["due", "streak"]
+    assert board[1]["closest_award"] == {
+        "title": "Turn the last page",
+        "stone": "concord",
+        "value": 1,
+        "target": 2,
+    }
+    assert board[1]["next_milestone"] == second["name"]
+    assert board[1]["recent_days"][-2:] == [1, 0]
+    event = client.post(due + "/progress", json={})
+    assert event.status_code == 201
+    board = client.get(root + "/today", params=day).json()
+    assert [item["priority"] for item in board] == ["streak", "logged"]
+    assert client.post(path + "/progress", json={"milestone_id": second["id"]}).status_code == 201
+    assert len(client.get(root + "/today", params=day).json()) == 1
+    report = client.get(root + "/insights", params=window).json()
+    totals = report["current"]["totals"]
+    assert totals["active_days"] == 1 and totals["journeys"] == 2
+    assert totals["logs"] == 2
+    assert report["previous"]["totals"]["logs"] == 1
+    assert report["rhythm"][4][1] == 1
+    assert len(report["trend"]) == 1
+    assert client.delete(f"/api/v1/stride/progress/{event.json()['id']}").status_code == 204
+    after = client.get(root + "/insights", params=window).json()
+    assert after["current"]["totals"]["logs"] == after["trend"][-1]["logs"] == 1
+    assert after["journeys"][0]["journey"]["id"] == started["id"]
+    assert (
+        after["current"]["totals"]["moments"]
+        == client.get(
+            root, params={"timezone": "UTC", "start_date": day["day"], "end_date": day["day"]}
+        ).json()["moments"]
+    )
+    assert client.get(root + "/today", params=day).json()[0]["priority"] == "due"
+
+
+def test_period_values_keep_each_journey_unit(
+    lifecycle_api: tuple[TestClient, AppContext, list[datetime]],
+) -> None:
+    client, _, _ = lifecycle_api
+    root = "/api/v1/stride/activity"
+    params = {"day": "2026-01-01", "timezone": "UTC"}
+    path = create_journey(
+        client,
+        name="Swim",
+        tracking_method="quantity",
+        unit="km",
+        chapter_blueprint=None,
+        chapter_mode=None,
+        target_value=20,
+    )
+    assert client.post(path + "/start").status_code == 200
+    for value in [0.1, 0.2]:
+        assert client.post(path + "/progress", json={"value": value}).status_code == 201
+    assert client.get(root + "/today", params=params).json()[0]["today_value"] == 0.3
+    params2 = {
+        "start_date": params["day"],
+        "end_date": params["day"],
+        "reference_date": params["day"],
+        "timezone": "UTC",
+        "year": 2026,
+    }
+    data = client.get(root + "/insights", params=params2).json()
+    assert data["journeys"][0]["value"] == data["journeys"][0]["best_value"] == 0.3
+    assert data["current"]["totals"]["logs"] == 2
+    assert data["rhythm"][3][1] == 1
+    assert len(data["months"]) == 1

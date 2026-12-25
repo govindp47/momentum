@@ -203,6 +203,7 @@ class AppContext:
             stride_achievement_repository,
             self.moments_service,
             self.database.transaction,
+            self.stride_stats_service,
         )
 
         # Cross-domain application service.

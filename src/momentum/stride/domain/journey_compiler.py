@@ -66,6 +66,17 @@ def effective_target(journey: Journey, chapter_count: int) -> float:
     )
 
 
+def event_amount(journey: Journey, event: ProgressEvent) -> Decimal:
+    """Contribution in storage units, including seconds for duration goals."""
+    if journey.is_milestone_based:
+        return Decimal(event.event_type == EventType.MILESTONE_COMPLETED)
+    if event.event_type != EventType.PROGRESS:
+        return Decimal(0)
+    if journey.is_duration_based:
+        return Decimal(event.duration_seconds or 0)
+    return Decimal(str(event.value or 0))
+
+
 def progress_value(journey: Journey, total: Decimal) -> float:
     return float(total / 3600) if journey.is_duration_based else float(total)
 
@@ -156,13 +167,7 @@ class JourneyCompiler:
         )
 
     def _event_value(self, event: ProgressEvent) -> Decimal:
-        if self.journey.is_milestone_based:
-            return Decimal(event.event_type == EventType.MILESTONE_COMPLETED)
-        if event.event_type != EventType.PROGRESS:
-            return Decimal(0)
-        if self.journey.is_duration_based:
-            return Decimal(event.duration_seconds or 0)
-        return Decimal(str(event.value or 0))
+        return event_amount(self.journey, event)
 
     @property
     def current_value(self) -> float:

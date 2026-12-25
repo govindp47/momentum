@@ -240,18 +240,23 @@ class CollectionTrophy:
     detail: AchievementDetail | None = None
 
 
+def achievement_target(definition: AchievementDefinition, journey: Journey, target: float) -> float:
+    """Resolve both catalog and legacy criteria in their original units."""
+    criterion = definition.criterion
+    return (
+        criterion.threshold
+        if isinstance(criterion, ThresholdCriterion)
+        else catalog_target(criterion, target, journey.is_count_based)
+    )
+
+
 def _achievement_detail(
     definition: AchievementDefinition,
     journey: Journey,
     target: float,
     postings: dict[int, MomentPosting],
 ) -> AchievementDetail:
-    criterion = definition.criterion
-    required = (
-        criterion.threshold
-        if isinstance(criterion, ThresholdCriterion)
-        else catalog_target(criterion, target, journey.is_count_based)
-    )
+    required = achievement_target(definition, journey, target)
     posting_id = definition.moment_transaction_id
     amount = postings[posting_id].amount if posting_id is not None else 0
     return AchievementDetail(definition, required, amount)

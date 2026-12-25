@@ -479,3 +479,78 @@ export interface AchievementDetailResponse {
   moment_transaction_id: number | null;
   moments_earned: number;
 }
+
+export interface ActivityTotals {
+  active_days: number;
+  logs: number;
+  journeys: number;
+  milestones: number;
+  achievements: number;
+  moments: number;
+  longest_run: number;
+  best_day: string | null;
+}
+
+export interface ActivityPeriod {
+  start: string;
+  end: string;
+  totals: ActivityTotals;
+}
+
+export interface JourneySlice {
+  journey: JourneyResponse;
+  totals: ActivityTotals;
+  previous_days: number;
+  value: number;
+  previous_value: number;
+  best_value: number;
+  best_date: string | null;
+  daily: Record<string, number>;
+}
+
+export interface TrendPoint {
+  day: string;
+  active_days: number;
+  logs: number;
+  moments: number;
+}
+
+export interface StrideInsightsResponse {
+  trend: TrendPoint[];
+  previous_trend: TrendPoint[];
+  current: ActivityPeriod;
+  previous: ActivityPeriod;
+  years: number[];
+  months: ActivityPeriod[];
+  weekdays: number[];
+  rhythm: number[][];
+  days: Record<string, ActivityTotals>;
+  journeys: JourneySlice[];
+}
+
+export interface DailyFocusResponse {
+  closest_award: {
+    title: string;
+    stone: AchievementStone;
+    value: number;
+    target: number;
+  } | null;
+  progress: ProgressSummaryResponse;
+  streak: StreakResponse;
+  pace: PaceResponse;
+  next_milestone: string | null;
+  today_value: number;
+  today_logs: number;
+  recent_days: number[];
+  priority: "due" | "streak" | "pace" | "start" | "resume" | "logged";
+}
+
+export interface StrideInsightsParams {
+  start_date: string;
+  end_date: string;
+  timezone: string;
+  reference_date: string;
+  year: number;
+  journey_id?: number;
+  active_only: boolean;
+}

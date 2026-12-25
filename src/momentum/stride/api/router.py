@@ -31,6 +31,7 @@ from momentum.stride.api.schemas import (
     CatalogAchievementCreateRequest,
     CollectionTrophyResponse,
     DailyActivityResponse,
+    DailyFocusResponse,
     DashboardJourneyResponse,
     DashboardResponse,
     ExportJsonResponse,
@@ -48,12 +49,15 @@ from momentum.stride.api.schemas import (
     ProgressEventResponse,
     ProgressUpdateRequest,
     RewindProgressRequest,
+    StrideInsightsResponse,
     TrailCalendarResponse,
     TrailPageResponse,
     achievement_details_response,
     achievement_response,
     activity_response,
     collection_trophy_response,
+    daily_focus_response,
+    insights_response,
     journey_response,
     milestone_response,
     pace_response,
@@ -886,6 +890,56 @@ def get_calendar(
             journey=journey_response(current),
             activity=[activity_response(item) for item in activity],
         )
+    except StrideError as exc:
+        _raise_http_error(exc)
+
+
+@router.get(
+    "/activity/insights",
+    response_model=StrideInsightsResponse,
+    responses={
+        400: {"description": "Invalid comparison dates or time zone"},
+        404: {"description": "Unknown journey"},
+    },
+)
+def get_stride_insights(
+    start_date: date,
+    end_date: date,
+    reference_date: date,
+    year: Annotated[int, Query(ge=1, le=9999)],
+    timezone: Annotated[str, Query(max_length=100)],
+    journey_id: Annotated[int | None, Query(ge=1, le=MAX_INTEGER)] = None,
+    active_only: bool = False,
+    service: ActivityService = Depends(get_stride_activity_service),
+) -> StrideInsightsResponse:
+    try:
+        return insights_response(
+            service.insights(
+                timezone,
+                start_date,
+                end_date,
+                year,
+                reference_date,
+                journey_id=journey_id,
+                active_only=active_only,
+            )
+        )
+    except StrideError as exc:
+        _raise_http_error(exc)
+
+
+@router.get(
+    "/activity/today",
+    response_model=list[DailyFocusResponse],
+    responses={400: {"description": "Invalid day or time zone"}},
+)
+def get_stride_today(
+    day: date,
+    timezone: Annotated[str, Query(max_length=100)],
+    service: ActivityService = Depends(get_stride_activity_service),
+) -> list[DailyFocusResponse]:
+    try:
+        return [daily_focus_response(row) for row in service.today(timezone, day)]
     except StrideError as exc:
         _raise_http_error(exc)
 

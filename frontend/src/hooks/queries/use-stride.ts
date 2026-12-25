@@ -21,6 +21,7 @@
  * badge lists, Moments, and the Momentum dashboard.
  */
 
+import { useEffect, useState } from "react";
 import {
   queryOptions,
   useInfiniteQuery,
@@ -32,6 +33,7 @@ import { strideApi } from "@/api/stride";
 import { DASHBOARD_QUERY_KEY_BASE } from "./use-dashboard";
 import { momentsKeys } from "./use-moments";
 import type {
+  StrideInsightsParams,
   AchievementResponse,
   CalendarResponse,
   DateRangePreset,
@@ -445,6 +447,51 @@ export function useStrideActivityHistory(
       strideApi.getActivity(start, end, timezone, pageParam),
     initialPageParam: 0,
     getNextPageParam: (lastPage) => lastPage.next_offset ?? undefined,
+  });
+}
+
+/** Roll the active page over at local midnight, including after device sleep. */
+export function useStrideDay() {
+  const [day, setDay] = useState(() => new Date());
+  useEffect(() => {
+    let timer: number;
+    function refresh() {
+      window.clearTimeout(timer);
+      const now = new Date();
+      setDay((current) =>
+        formatLocalDate(current) === formatLocalDate(now) &&
+        current.getTimezoneOffset() === now.getTimezoneOffset()
+          ? current
+          : now,
+      );
+      const nextDay = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate() + 1,
+      );
+      timer = window.setTimeout(refresh, nextDay.getTime() - now.getTime());
+    }
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", refresh);
+    };
+  }, []);
+  return day;
+}
+
+export function useDailyFocus(day: string, timezone: string) {
+  return useQuery({
+    queryKey: [...strideKeys.activityHistory(), "today", day, timezone],
+    queryFn: () => strideApi.getDailyFocus(day, timezone),
+  });
+}
+
+export function useStrideInsights(params: StrideInsightsParams) {
+  return useQuery({
+    queryKey: [...strideKeys.activityHistory(), "insights", params],
+    queryFn: () => strideApi.getInsights(params),
   });
 }
 

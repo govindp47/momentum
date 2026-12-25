@@ -305,13 +305,18 @@ class StatsService:
     def get_streak(
         self,
         journey: Journey,
+        *,
+        reference_day: date | None = None,
+        recorded_days: list[date] | None = None,
     ) -> StreakInfo:
         """Calculate active-day streaks for a journey.
 
         Both normal progress events and milestone completion events count
         as activity.
         """
-        active_dates = self._events.activity_dates(journey.id)
+        active_dates = (
+            self._events.activity_dates(journey.id) if recorded_days is None else recorded_days
+        )
 
         if not active_dates:
             return StreakInfo(
@@ -321,7 +326,7 @@ class StatsService:
                 last_active_date=None,
             )
 
-        as_of = self._evaluation_day(journey)
+        as_of = reference_day or self._evaluation_day(journey)
         calendar = self._timeline(journey, as_of, active_dates)
         active_ordinals = [calendar.ordinal(day) for day in active_dates]
         longest_streak = self._calculate_longest_streak(active_ordinals)
@@ -390,12 +395,15 @@ class StatsService:
         self,
         journey: Journey,
         progress: ProgressSummary,
+        *,
+        reference_day: date | None = None,
+        recorded_days: list[date] | None = None,
     ) -> PaceInfo:
         """Calculate actual pace, required pace and projected completion."""
         if journey.status == JourneyStatus.PLANNED:
             return PaceInfo(0, None, 0.0, None, None, None)
-        as_of = self._evaluation_day(journey)
-        calendar = self._timeline(journey, as_of)
+        as_of = reference_day or self._evaluation_day(journey)
+        calendar = self._timeline(journey, as_of, recorded_days)
         today = calendar.through(as_of)
         days_elapsed = max(0, today - calendar.ordinal(journey.start_date) + 1)
 

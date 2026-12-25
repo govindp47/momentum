@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from momentum.moments.services.moments_service import MomentsService
@@ -15,6 +15,8 @@ from momentum.stride.repositories.achievement_repository import AchievementRepos
 from momentum.stride.repositories.journey_repository import JourneyRepository
 from momentum.stride.repositories.milestone_repository import MilestoneRepository
 from momentum.stride.repositories.progress_repository import ProgressRepository
+from momentum.stride.services.insights import DailyFocus, Insights, analyze, focus_for
+from momentum.stride.services.stats_service import StatsService
 
 
 @dataclass(slots=True)
@@ -55,6 +57,7 @@ class ActivityService:
         achievements: AchievementRepository,
         moments: MomentsService,
         transaction: Callable[[], AbstractContextManager[None]],
+        stats: StatsService,
     ) -> None:
         self._journeys = journeys
         self._events = events
@@ -62,6 +65,7 @@ class ActivityService:
         self._achievements = achievements
         self._moments = moments
         self._transaction = transaction
+        self._stats = stats
 
     def journey_moments(self, journey_id: int) -> int:
         self._journeys.get_by_id(journey_id)
@@ -90,11 +94,92 @@ class ActivityService:
             selected, years, [row for row in entries if row.day.year == selected]
         )
 
+    def insights(
+        self,
+        timezone: str,
+        start: date,
+        end: date,
+        year: int,
+        today: date,
+        *,
+        journey_id: int | None,
+        active_only: bool,
+    ) -> Insights:
+        if start > end or end > today or (end - start).days >= start.toordinal() - 1:
+            raise ValidationError(
+                "start_date", "Choose a valid period ending by the reference day."
+            )
+        if journey_id is not None:
+            self._journeys.get_by_id(journey_id)
+        rows = [
+            row
+            for row in self._read(timezone)
+            if (journey_id is None or row.journey.id == journey_id)
+            and (not active_only or row.journey.is_active)
+        ]
+        return analyze(rows, start, end, year, today)
+
+    def today(self, timezone: str, day: date) -> list[DailyFocus]:
+        zone = _zone(timezone)
+        if day.toordinal() < 14:
+            raise ValidationError("day", "Choose a day with a full fortnight of history.")
+        first = day - timedelta(days=13)
+        board: list[DailyFocus] = []
+        with self._transaction():
+            for journey in self._journeys.list_active():
+                recent: list[ActivityEntry] = []
+                # Assign dates once using the same zone as the activity trail.
+                # A pair of UTC dates may be the same local day, or vice versa.
+                active_dates: set[date] = set()
+                for event in self._events.list_for_journey(journey.id):
+                    stamp = _local(event.occurred_at, zone)
+                    if stamp.date() <= day:
+                        active_dates.add(stamp.date())
+                    if first <= stamp.date() <= day:
+                        recent.append(
+                            ActivityEntry(str(event.id), journey, stamp, stamp.date(), event=event)
+                        )
+                dates = sorted(active_dates)
+                progress = self._stats.get_progress(journey)
+                next_step = None
+                if progress.milestones_total:
+                    next_step = next(
+                        (
+                            m.name
+                            for m in self._milestones.list_for_journey(journey.id)
+                            if m.is_pending
+                        ),
+                        None,
+                    )
+                board.append(
+                    focus_for(
+                        progress,
+                        self._stats.get_streak(journey, reference_day=day, recorded_days=dates),
+                        self._stats.get_pace(
+                            journey, progress, reference_day=day, recorded_days=dates
+                        ),
+                        next_step,
+                        recent,
+                        day,
+                        self._achievements.list_for_journey(journey.id),
+                    )
+                )
+        priority = ("due", "streak", "pace", "start", "resume", "logged")
+        return sorted(
+            board,
+            key=lambda item: (
+                priority.index(item.priority),
+                item.progress.journey.target_date or date.max,
+                -item.streak.current_streak,
+                item.progress.journey.id,
+            ),
+        )
+
     def _entries(self, timezone: str) -> list[ActivityEntry]:
-        try:
-            zone = ZoneInfo(timezone)
-        except (ValueError, ZoneInfoNotFoundError) as exc:
-            raise ValidationError("timezone", "Choose a valid IANA time zone.") from exc
+        return sorted(self._read(timezone), key=_activity_order, reverse=True)
+
+    def _read(self, timezone: str) -> list[ActivityEntry]:
+        zone = _zone(timezone)
 
         with self._transaction():
             journeys = {journey.id: journey for journey in self._journeys.list_all()}
@@ -114,7 +199,7 @@ class ActivityService:
             title: str | None = None,
             event: ProgressEvent | None = None,
         ) -> ActivityEntry:
-            local = stamp.astimezone(zone) if stamp.tzinfo else stamp.replace(tzinfo=zone)
+            local = _local(stamp, zone)
             entry = ActivityEntry(
                 key,
                 journey,
@@ -170,7 +255,18 @@ class ActivityService:
                 entry = add(key, journey, posting.effective_at, title=title)
             entry.moments += posting.amount
 
-        return sorted(entries, key=_activity_order, reverse=True)
+        return entries
+
+
+def _local(stamp: datetime, zone: ZoneInfo) -> datetime:
+    return stamp.astimezone(zone) if stamp.tzinfo else stamp.replace(tzinfo=zone)
+
+
+def _zone(timezone: str) -> ZoneInfo:
+    try:
+        return ZoneInfo(timezone)
+    except (ValueError, ZoneInfoNotFoundError) as exc:
+        raise ValidationError("timezone", "Choose a valid IANA time zone.") from exc
 
 
 def _activity_order(entry: ActivityEntry) -> tuple[datetime, int, str, int, str]:

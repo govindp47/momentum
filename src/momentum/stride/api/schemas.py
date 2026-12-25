@@ -38,6 +38,7 @@ from momentum.stride.services.achievement_service import (
     JourneyAchievementDetails,
 )
 from momentum.stride.services.activity_service import ActivityEntry
+from momentum.stride.services.insights import DailyFocus, FocusPriority, Insights
 
 # ---------------------------------------------------------------------------
 # Journeys
@@ -715,4 +716,122 @@ def achievement_details_response(
             achievement_moments=details.achievement_moments,
         ),
         achievements=[achievement_detail_response(item) for item in details.achievements],
+    )
+
+
+class ActivityTotalsResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    active_days: int
+    logs: int
+    journeys: int
+    milestones: int
+    achievements: int
+    moments: int
+    longest_run: int
+    best_day: date | None
+
+
+class ActivityPeriodResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    start: date
+    end: date
+    totals: ActivityTotalsResponse
+
+
+class JourneySliceResponse(BaseModel):
+    journey: JourneyResponse
+    totals: ActivityTotalsResponse
+    previous_days: int
+    value: float
+    previous_value: float
+    best_value: float
+    best_date: date | None
+    daily: dict[date, float]
+
+
+class TrendPointResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    day: date
+    active_days: int
+    logs: int
+    moments: int
+
+
+class StrideInsightsResponse(BaseModel):
+    trend: list[TrendPointResponse]
+    previous_trend: list[TrendPointResponse]
+    current: ActivityPeriodResponse
+    previous: ActivityPeriodResponse
+    years: list[int]
+    months: list[ActivityPeriodResponse]
+    weekdays: list[int]
+    rhythm: list[list[int]]
+    days: dict[date, ActivityTotalsResponse]
+    journeys: list[JourneySliceResponse]
+
+
+class AwardPreviewResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    title: str
+    stone: AchievementStone
+    value: float
+    target: float
+
+
+class DailyFocusResponse(BaseModel):
+    closest_award: AwardPreviewResponse | None
+    progress: ProgressSummaryResponse
+    streak: StreakResponse
+    pace: PaceResponse
+    next_milestone: str | None
+    today_value: float
+    today_logs: int
+    recent_days: list[int]
+    priority: FocusPriority
+
+
+def daily_focus_response(item: DailyFocus) -> DailyFocusResponse:
+    return DailyFocusResponse(
+        closest_award=AwardPreviewResponse.model_validate(item.closest_award)
+        if item.closest_award
+        else None,
+        progress=progress_summary_response(item.progress),
+        streak=streak_response(item.streak),
+        pace=pace_response(item.pace),
+        next_milestone=item.next_milestone,
+        today_value=item.today_value,
+        today_logs=item.today_logs,
+        recent_days=item.recent_days,
+        priority=item.priority,
+    )
+
+
+def insights_response(data: Insights) -> StrideInsightsResponse:
+    return StrideInsightsResponse(
+        current=ActivityPeriodResponse.model_validate(data.current),
+        previous=ActivityPeriodResponse.model_validate(data.previous),
+        trend=[TrendPointResponse.model_validate(point) for point in data.trend],
+        previous_trend=[TrendPointResponse.model_validate(point) for point in data.previous_trend],
+        years=data.years,
+        months=[ActivityPeriodResponse.model_validate(month) for month in data.months],
+        weekdays=data.weekdays,
+        rhythm=data.rhythm,
+        days={day: ActivityTotalsResponse.model_validate(item) for day, item in data.days.items()},
+        journeys=[
+            JourneySliceResponse(
+                journey=journey_response(item.journey),
+                totals=ActivityTotalsResponse.model_validate(item.totals),
+                previous_days=item.previous_days,
+                value=item.value,
+                previous_value=item.previous_value,
+                best_value=item.best_value,
+                best_date=item.best_date,
+                daily=item.daily,
+            )
+            for item in data.journeys
+        ],
     )

@@ -37,6 +37,9 @@ import type {
   ProgressEventResponse,
   ProgressUpdateRequest,
   RewindProgressRequest,
+  DailyFocusResponse,
+  StrideInsightsParams,
+  StrideInsightsResponse,
   TrailCalendarResponse,
   TrailPageResponse,
 } from "@/types/stride";
@@ -74,6 +77,30 @@ export const strideApi = {
       offset: String(offset),
     });
     return apiClient.get<TrailPageResponse>(`${BASE}/activity?${params}`);
+  },
+
+  getDailyFocus(day: string, timezone: string) {
+    const params = new URLSearchParams({ day, timezone });
+    return apiClient.get<DailyFocusResponse[]>(
+      `${BASE}/activity/today?${params}`,
+    );
+  },
+
+  getInsights({
+    year,
+    active_only,
+    journey_id,
+    ...dates
+  }: StrideInsightsParams) {
+    const params = new URLSearchParams({
+      ...dates,
+      year: String(year),
+      active_only: String(active_only),
+    });
+    if (journey_id !== undefined) params.set("journey_id", String(journey_id));
+    return apiClient.get<StrideInsightsResponse>(
+      `${BASE}/activity/insights?${params}`,
+    );
   },
 
   getActivityCalendar(timezone: string, referenceYear: number, year?: number) {
